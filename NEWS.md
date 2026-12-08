@@ -1,3 +1,18 @@
+# flextools 1.28.1
+
+* Fix: in `add_tank_optimization()`, the soft pass of a window with two or
+  more `stores`, or with a house, left its unmet heat free and uncapped
+  whenever it also had `ramp > 0` or `minimize_grid_congestion = "peak"`
+  rows (new in 1.28.0). The cap at the least unmet heat any schedule leaves
+  was written to the problem's last row, which those rows had become, so
+  the cost LP served the demand with unmet heat instead of electricity, and
+  the tank it left low pushed the next windows into the soft pass too. In
+  FLEX+, a home with two stores had 4 370 kWh of unmet heat in a year
+  where its static schedule left 5. The cap is now set on its own row. Single stores without a house
+  were not affected, nor were runs without `ramp` and `"peak"`.
+* Every window solved with the soft pass is reported with a message (one
+  line per window), with its unmet heat and the least any schedule leaves.
+
 # flextools 1.28.0
 
 Two optional linear terms for ties the solvers broke arbitrarily at 15-minute

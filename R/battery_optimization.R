@@ -469,7 +469,8 @@ battery_solve_cost_unified_window <- function(
   P_B = NULL,
   q_B = NULL,
   SOCref = SOCini,
-  window = NULL
+  window = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   G <- round(G, 2)
   L <- round(L, 2)
@@ -521,6 +522,42 @@ battery_solve_cost_unified_window <- function(
   penalty <- optimization_slack_penalty(
     c(pmax(import_capacity, L - G), pmax(export_capacity, G - L))
   )
+
+  # With `minimize_grid_congestion = "peak"`, the window's highest congestion
+  # is priced on top of its volume (see optimization_peak_rows()). Every path below appends it
+  # after its own variables; `lead` is the number of variables preceding the
+  # slack block, and `nv` the number of variables so far. Without a slot that
+  # may miss a capacity nothing is appended, so the problem is unchanged.
+  peak <- identical(minimize_grid_congestion, "peak") && soft_caps
+  peak_price <- optimization_peak_weight() * penalty
+  peak_rows <- function(lead, nv) {
+    if (!peak) {
+      return(list(n = 0L, ub = numeric(0), A = NULL))
+    }
+    optimization_peak_rows(
+      list(lead + seq_len(n), lead + n + seq_len(n)),
+      list(slack_import_max, slack_export_max),
+      nv
+    )
+  }
+  # Appends the peak term to a HiGHS problem
+  add_peak <- function(prob, lead) {
+    rows <- peak_rows(lead, length(prob$L))
+    if (rows$n == 0) {
+      return(prob)
+    }
+    prob$A <- rbind(
+      cbind(prob$A, matrix(0, nrow(prob$A), rows$n)),
+      as.matrix(rows$A)
+    )
+    prob$lhs <- c(prob$lhs, rep(-Inf, nrow(rows$A)))
+    prob$rhs <- c(prob$rhs, rep(0, nrow(rows$A)))
+    prob$L <- c(prob$L, rep(peak_price, rows$n))
+    prob$lower <- c(prob$lower, rep(0, rows$n))
+    prob$upper <- c(prob$upper, rows$ub)
+    prob$types <- c(prob$types, rep(1L, rows$n))
+    prob
+  }
 
   # The window ends at `SOCref`. That is a hard row where the window starts
   # there and meets its capacities, so such a window is solved as it always
@@ -629,7 +666,9 @@ battery_solve_cost_unified_window <- function(
       ub_I <- import_mode_ub
       ub_E <- export_mode_ub
 
-      nv <- 5 * n + n_slack + n_return
+      osqp_peak <- peak_rows(5 * n, 5 * n + n_slack + n_return)
+      n_peak <- osqp_peak$n
+      nv <- 5 * n + n_slack + n_return + n_peak
       idx_Bc <- seq_len(n)
       idx_Bd <- seq(n + 1, 2 * n)
       idx_I <- seq(2 * n + 1, 3 * n)
@@ -657,6 +696,10 @@ battery_solve_cost_unified_window <- function(
       if (n_return > 0) {
         idx_return <- 5 * n + n_slack + seq_len(n_return)
         P_5n[idx_return, idx_return] <- (1e-6 * return_price) * diag(n_return)
+      }
+      if (n_peak > 0) {
+        idx_peak <- 5 * n + n_slack + n_return + seq_len(n_peak)
+        P_5n[idx_peak, idx_peak] <- (1e-6 * peak_price) * diag(n_peak)
       }
 
       # Balance: B_c_t - B_d_t - I_t + E_t = G_t - L_t
@@ -705,6 +748,7 @@ battery_solve_cost_unified_window <- function(
         lb_soc,
         slack_lb,
         rep(0, n_return),
+        rep(0, n_peak),
         G - L,
         rep(0, n),
         target_delta
@@ -717,6 +761,7 @@ battery_solve_cost_unified_window <- function(
         ub_soc,
         slack_ub,
         rep(return_ub, n_return),
+        osqp_peak$ub,
         G - L,
         rep(0, n),
         target_delta
@@ -726,11 +771,19 @@ battery_solve_cost_unified_window <- function(
         A_osqp <- rbind(
           A_osqp,
           Matrix::Matrix(
-            cbind(capacity_row_block(5 * n), matrix(0, 2 * n, n_return))
+            cbind(
+              capacity_row_block(5 * n),
+              matrix(0, 2 * n, n_return + n_peak)
+            )
           )
         )
         lower_osqp <- c(lower_osqp, rep(-Inf, 2 * n))
         upper_osqp <- c(upper_osqp, capacity_rhs)
+      }
+      if (n_peak > 0) {
+        A_osqp <- rbind(A_osqp, osqp_peak$A)
+        lower_osqp <- c(lower_osqp, rep(-Inf, nrow(osqp_peak$A)))
+        upper_osqp <- c(upper_osqp, rep(0, nrow(osqp_peak$A)))
       }
 
       # Normalize objective so OSQP's ADMM rho is well-matched regardless of w.
@@ -741,7 +794,8 @@ battery_solve_cost_unified_window <- function(
         -PE_clipped,
         rep(0, n),
         rep(penalty, n_slack),
-        rep(return_price, n_return)
+        rep(return_price, n_return),
+        rep(peak_price, n_peak)
       )
       obj_scale <- max(max(abs(P_5n@x)), max(abs(q_osqp)), 1e-6)
       sol <- solve_osqp(
@@ -777,36 +831,48 @@ battery_solve_cost_unified_window <- function(
 
     A_lp <- cbind(A_lp, return_columns(nrow(A_lp), energy_row))
 
+    prob <- add_peak(
+      list(
+        L = c(
+          q_Bc,
+          rep(cycle_coef, n) + q_Bd,
+          PI,
+          -PE,
+          rep(penalty, n_slack),
+          rep(return_price, n_return)
+        ),
+        lower = c(
+          rep(0, n),
+          rep(0, n),
+          rep(0, n),
+          rep(0, n),
+          slack_lb,
+          rep(0, n_return)
+        ),
+        upper = c(
+          rep(Bc, n),
+          rep(Bd, n),
+          import_mode_ub,
+          export_mode_ub,
+          slack_ub,
+          rep(return_ub, n_return)
+        ),
+        A = A_lp,
+        lhs = lhs_lp,
+        rhs = rhs_lp,
+        types = rep(1L, 4 * n + n_slack + n_return)
+      ),
+      lead = 4 * n
+    )
     result <- highs::highs_solve(
       Q = NULL,
-      L = c(
-        q_Bc,
-        rep(cycle_coef, n) + q_Bd,
-        PI,
-        -PE,
-        rep(penalty, n_slack),
-        rep(return_price, n_return)
-      ),
-      lower = c(
-        rep(0, n),
-        rep(0, n),
-        rep(0, n),
-        rep(0, n),
-        slack_lb,
-        rep(0, n_return)
-      ),
-      upper = c(
-        rep(Bc, n),
-        rep(Bd, n),
-        import_mode_ub,
-        export_mode_ub,
-        slack_ub,
-        rep(return_ub, n_return)
-      ),
-      A = A_lp,
-      lhs = lhs_lp,
-      rhs = rhs_lp,
-      types = rep(1L, 4 * n + n_slack + n_return),
+      L = prob$L,
+      lower = prob$lower,
+      upper = prob$upper,
+      A = prob$A,
+      lhs = prob$lhs,
+      rhs = prob$rhs,
+      types = prob$types,
       control = optimization_highs_options()
     )
   } else {
@@ -841,44 +907,56 @@ battery_solve_cost_unified_window <- function(
     }
     A_full <- cbind(A_full, return_columns(nrow(A_full), energy_row))
 
+    prob <- add_peak(
+      list(
+        L = c(
+          rep(0, n),
+          rep(0, n),
+          PI,
+          -PE,
+          rep(0, n),
+          rep(penalty, n_slack),
+          rep(return_price, n_return)
+        ),
+        lower = c(
+          rep(0, n),
+          rep(0, n),
+          rep(0, n),
+          rep(0, n),
+          rep(0, n),
+          slack_lb,
+          rep(0, n_return)
+        ),
+        upper = c(
+          rep(Bc, n),
+          rep(Bd, n),
+          # The capacity plus its slack only: keeping the box otherwise
+          # untouched leaves the unconstrained problem bit-for-bit identical
+          # to the pre-slack solver, which matters because the MILP has ties
+          # and a tighter (still valid) box makes HiGHS pick a different
+          # optimum of equal cost.
+          import_limit,
+          export_limit,
+          rep(1, n),
+          slack_ub,
+          rep(return_ub, n_return)
+        ),
+        A = A_full,
+        lhs = lhs_full,
+        rhs = rhs_full,
+        types = c(rep(1L, 4 * n), rep(2L, n), rep(1L, n_slack + n_return))
+      ),
+      lead = 5 * n
+    )
     result <- highs::highs_solve(
       Q = NULL,
-      L = c(
-        rep(0, n),
-        rep(0, n),
-        PI,
-        -PE,
-        rep(0, n),
-        rep(penalty, n_slack),
-        rep(return_price, n_return)
-      ),
-      lower = c(
-        rep(0, n),
-        rep(0, n),
-        rep(0, n),
-        rep(0, n),
-        rep(0, n),
-        slack_lb,
-        rep(0, n_return)
-      ),
-      upper = c(
-        rep(Bc, n),
-        rep(Bd, n),
-        # The capacity plus its slack only: keeping the box otherwise
-        # untouched leaves the unconstrained problem bit-for-bit identical to
-        # the pre-slack solver, which matters because the MILP has ties and a
-        # tighter (still valid) box makes HiGHS pick a different optimum of
-        # equal cost.
-        import_limit,
-        export_limit,
-        rep(1, n),
-        slack_ub,
-        rep(return_ub, n_return)
-      ),
-      A = A_full,
-      lhs = lhs_full,
-      rhs = rhs_full,
-      types = c(rep(1L, 4 * n), rep(2L, n), rep(1L, n_slack + n_return)),
+      L = prob$L,
+      lower = prob$lower,
+      upper = prob$upper,
+      A = prob$A,
+      lhs = prob$lhs,
+      rhs = prob$rhs,
+      types = prob$types,
       control = optimization_highs_options(include_mip_gap = TRUE)
     )
   }
@@ -926,7 +1004,8 @@ battery_cost_window <- function(
   discharge_eff = 1,
   cycle_cost = 0,
   SOCref = SOCini,
-  window = NULL
+  window = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   n <- length(G)
 
@@ -956,7 +1035,8 @@ battery_cost_window <- function(
     P_B = P_B,
     q_B = if (!is.null(P_B)) rep(0, n) else NULL,
     SOCref = SOCref,
-    window = window
+    window = window,
+    minimize_grid_congestion = minimize_grid_congestion
   )
 }
 
@@ -1156,6 +1236,13 @@ battery_combined_window <- function(
 #' reduces the number of slots in violation (see `get_energy_kpis()`'s
 #' `congestion_time`).
 #'
+#' Under `"cost"` the congestion is not concentrated: every kW and slot above
+#' a capacity costs the same, so by default the solver is indifferent to how
+#' the congestion is spread, and with flat prices it may leave the battery
+#' idle at the window's highest step and discharge at lower ones.
+#' `minimize_grid_congestion = "peak"` makes it lower the highest step first
+#' (see `minimize_grid_congestion`).
+#'
 #' @param opt_objective character or numeric.
 #' `"grid"` (default), `"capacity"`, `"cost"`, or a numeric weight `w`
 #' where `w=1` is pure grid and `w=0` is pure cost.
@@ -1196,6 +1283,34 @@ battery_combined_window <- function(
 #'   penalty on battery discharge so the optimizer trades off energy cost
 #'   savings against battery wear. When positive, the problem is solved as a
 #'   pure LP (no binary variables) which is substantially faster than the default MILP.
+#' @param minimize_grid_congestion character, what `"cost"` minimises of the
+#'   grid congestion the battery cannot avoid, that is of the net flow above
+#'   `import_capacity` or `export_capacity`:
+#'
+#'   - `"volume"` (default): the kWh above the capacity. Each kW and slot of
+#'     congestion costs a penalty far above any energy price, and that is
+#'     all: the battery removes as many kWh of congestion as it can, but
+#'     among the ways of doing so it is indifferent to which steps it shaves.
+#'     With flat prices it may sit idle at the window's highest step and
+#'     discharge at lower ones. The results of flextools 1.27.0.
+#'   - `"peak"`: the kWh above the capacity first, then the height of the
+#'     highest step. On top of the penalty, the window's highest congestion
+#'     step costs `0.1` times it per kW, so the battery takes the same kWh off
+#'     the highest steps first and the congestion is cut to one level across
+#'     the slots it spans (water-filling); the energy cost comes after both.
+#'     Use it where the height of the congestion matters, such as a
+#'     transformer's thermal limit. It costs one variable plus one row per
+#'     slot that may be congested, only in windows that have one: the solve
+#'     time does not move on the LP or on the MILP. The price is the number
+#'     of congested slots (`congestion_time`), which goes up, as every
+#'     congested step ends a little over instead of some being cleared. Only
+#'     the highest step of each window is priced, so a second, lower
+#'     congestion episode in the same window is spread as with `"volume"`
+#'     below that level.
+#'
+#'   `"grid"`, `"capacity"` and numeric weights concentrate the congestion on
+#'   as few slots as possible instead (see above) and stop with an error on
+#'   `"peak"`.
 #'
 #' @return numeric vector
 #' @export
@@ -1233,7 +1348,8 @@ add_battery_optimization <- function(
   lambda = 0,
   charge_eff = 1,
   discharge_eff = 1,
-  cycle_cost = 0
+  cycle_cost = 0,
+  minimize_grid_congestion = c("volume", "peak")
 ) {
   if (is.null(opt_data)) {
     stop("Error: `opt_data` parameter is empty.")
@@ -1275,6 +1391,18 @@ add_battery_optimization <- function(
     } else if (opt_objective >= 1) {
       opt_objective <- "grid"
     }
+  }
+
+  minimize_grid_congestion <- optimization_check_grid_congestion(
+    minimize_grid_congestion
+  )
+  if (
+    minimize_grid_congestion == "peak" && !identical(opt_objective, "cost")
+  ) {
+    stop(
+      "Error: `minimize_grid_congestion = \"peak\"` applies to `opt_objective = \"cost\"` only.",
+      call. = FALSE
+    )
   }
 
   dttm_seq <- opt_data$datetime
@@ -1351,7 +1479,8 @@ add_battery_optimization <- function(
         discharge_eff = discharge_eff,
         cycle_cost = cycle_cost,
         SOCref = SOCini,
-        window = format(.x$datetime[1], "%Y-%m-%d %H:%M:%S %Z")
+        window = format(.x$datetime[1], "%Y-%m-%d %H:%M:%S %Z"),
+        minimize_grid_congestion = minimize_grid_congestion
       )
       SOC_start <- SOC_start + 100 * sum(B_windows[[w]]) / Bcap_scaled
       SOC_start <- min(max(SOC_start, SOCmin), SOCmax)

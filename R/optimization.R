@@ -391,6 +391,109 @@ optimization_concentrate_slack <- function(
 }
 
 
+#' What to minimise of unavoidable grid congestion
+#'
+#' Checks the `minimize_grid_congestion` argument of
+#' [add_battery_optimization()] and [add_tank_optimization()]: `"volume"`
+#' (the default) prices the kWh above the grid capacity only, `"peak"` adds
+#' the window's highest congestion step on top.
+#'
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"`
+#'
+#' @return the chosen value
+#' @keywords internal
+#'
+optimization_check_grid_congestion <- function(minimize_grid_congestion) {
+  choices <- c("volume", "peak")
+  if (identical(minimize_grid_congestion, choices)) {
+    return("volume")
+  }
+  if (
+    !is.character(minimize_grid_congestion) ||
+      length(minimize_grid_congestion) != 1 ||
+      is.na(minimize_grid_congestion) ||
+      !(minimize_grid_congestion %in% choices)
+  ) {
+    stop(
+      "Error: `minimize_grid_congestion` must be \"volume\" or \"peak\".",
+      call. = FALSE
+    )
+  }
+  minimize_grid_congestion
+}
+
+
+#' Price of the highest grid congestion, relative to its volume
+#'
+#' With `minimize_grid_congestion = "peak"`, the highest congestion step of a
+#' window (its largest slack) costs this fraction of the slack penalty per kW,
+#' on top of the penalty every kW and slot of congestion already pays. Below
+#' 1, so the volume comes first; far above any energy price, so the peak
+#' comes before the cost.
+#'
+#' @return numeric scalar
+#' @keywords internal
+#'
+optimization_peak_weight <- function() {
+  0.1
+}
+
+
+#' Rows of the peak term on grid-capacity slack
+#'
+#' A linear slack penalty prices every kW and slot missed alike, so among the
+#' schedules that miss a capacity by the same volume the solver is indifferent
+#' to how high the miss is in any one slot: with flat prices it may leave the
+#' battery idle at the window's highest step and shave lower ones instead. The
+#' epigraph term `z >= s_t` for every slot `t` that may miss the capacity,
+#' with `z` priced, makes the highest miss cost on its own, so the solver
+#' lowers it first, water-filling the miss across the slots that have one. It
+#' adds one variable and one row per such slot, and keeps the problem linear.
+#'
+#' One `z` per direction (import, export) with any slot that may miss it.
+#'
+#' @param slack_idx list of integer vectors, the slack columns of each
+#'   direction, one per slot of the window
+#' @param slack_max list of numeric vectors, the slack's ceiling in each slot
+#'   (see [optimization_slack_ceiling()]); slots at 0 cannot miss and get no
+#'   row
+#' @param nv integer, number of variables before the `z` columns
+#'
+#' @return list: `n`, the number of `z` columns (appended after `nv`); `ub`,
+#'   their upper bounds; `A`, the rows `s_t - z <= 0` (a sparse matrix of
+#'   `nv + n` columns, `NULL` when `n` is 0)
+#' @keywords internal
+#'
+optimization_peak_rows <- function(slack_idx, slack_max, nv) {
+  i <- integer(0)
+  j <- integer(0)
+  x <- numeric(0)
+  ub <- numeric(0)
+  nr <- 0L
+  for (d in seq_along(slack_idx)) {
+    soft <- which(slack_max[[d]] > 0)
+    if (!length(soft)) {
+      next
+    }
+    z <- nv + length(ub) + 1L
+    r <- nr + seq_along(soft)
+    i <- c(i, r, r)
+    j <- c(j, slack_idx[[d]][soft], rep(z, length(soft)))
+    x <- c(x, rep(1, length(soft)), rep(-1, length(soft)))
+    nr <- nr + length(soft)
+    ub <- c(ub, max(slack_max[[d]]))
+  }
+  if (!length(ub)) {
+    return(list(n = 0L, ub = numeric(0), A = NULL))
+  }
+  list(
+    n = length(ub),
+    ub = ub,
+    A = Matrix::sparseMatrix(i = i, j = j, x = x, dims = c(nr, nv + length(ub)))
+  )
+}
+
+
 optimization_objective_tolerance <- function() {
   1e-8
 }

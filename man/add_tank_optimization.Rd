@@ -23,7 +23,9 @@ add_tank_optimization(
   Hloss = NULL,
   house_horizon_hours = 24,
   on_failure = c("flexible", "error"),
-  stores = NULL
+  stores = NULL,
+  ramp = 0,
+  minimize_grid_congestion = c("volume", "peak")
 )
 }
 \arguments{
@@ -115,6 +117,29 @@ naming the window's first \code{datetime} and the solver status.}
 \item{stores}{character vector, the names of the stores behind the one
 compressor (see \emph{Stores behind one compressor}). \code{NULL} (default) is one
 tank, with the unsuffixed columns and one value per argument.}
+
+\item{ramp}{numeric, L1 ramp penalty on the compressor's power, in EUR/kWh
+(at least 0, default 0), for \code{opt_objective = "cost"} only. The objective adds
+\verb{ramp * sum_t |P[t] - P[t-1]| * dt} (with \code{stores}, on \verb{sum_s P_s}): a
+change of 1 kW between two slots costs as much as 1 kW over one slot at
+\code{ramp} EUR/kWh. Under prices that are flat within the hour, a 15-minute
+cost run is an LP with many optima of the same cost, and HiGHS picks one
+that runs the heat pump at full power for part of the hour and off for
+the rest, or alternates between them; a small \code{ramp} breaks that tie
+towards one power per hour. 0.002 EUR/kWh flattens nearly every hour of a
+year of a 3 kW heat pump for under 0.1 \% of its electricity cost, at
+about 1.3 times the LP's solve time; much higher values start to trade
+real price differences for smoothness. Unlike \code{lambda}, it keeps the
+problem an LP on HiGHS, adding one variable and two rows per slot. 0 is
+the LP without it. With \code{lambda > 0} both apply, on OSQP.}
+
+\item{minimize_grid_congestion}{character, \code{"volume"} (default) or
+\code{"peak"}: what a window that cannot hold the grid capacities minimises
+of its grid congestion (see \emph{Soft grid capacities}). \code{"volume"}, the kWh
+above the capacities: every kW and slot of congestion costs alike, the
+results of flextools 1.27.0. \code{"peak"}, those kWh first and then the
+window's highest congestion step, so the same kWh are spread evenly over
+the congested slots. Only read in such windows, on every objective.}
 }
 \value{
 numeric vector, the compressor's electric power (kW), one value per
@@ -327,7 +352,9 @@ more than \code{h}:
 \item a weight \code{w}: \code{w} times the grid value (scaled as the grid term of the
 objective is) plus \code{1 - w} times the cost value;
 \item with \code{lambda > 0}, plus the largest derivative of the ramping penalty,
-\code{4 * lambda * Pc}.
+\code{4 * lambda * Pc};
+\item with \code{ramp > 0}, plus the largest derivative of the L1 ramp penalty,
+\code{2 * ramp}.
 }
 
 The backup heater pays \code{2 * h} per kW on top of its electricity, so it only
@@ -369,6 +396,11 @@ their limits before it misses a capacity, and misses an import capacity
 before it lets the tank cool below its floor. The gas backup is not bound
 by the capacities at all. The heat pump off with the tank cooling always
 fits these bounds, so \strong{every window has a schedule}.
+With \code{minimize_grid_congestion = "peak"} the window's highest congestion
+step of each capacity costs \code{0.1 * 10 * h} per kW on top, so the heat pump
+spreads the same kWh of congestion evenly over the congested slots rather
+than in a few of them (see \code{\link[=add_battery_optimization]{add_battery_optimization()}}'s
+\code{minimize_grid_congestion}).
 A capacity left missed is reported with a message; compare the net flow
 \code{static + P + attr(, "backup_kw") - production} with the capacities to find
 where.

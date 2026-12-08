@@ -129,6 +129,24 @@ $$
 
 The weighted objective combines both as described in the [combined optimization article](https://resourcefully-dev.github.io/flextools/articles/combined_optimization.html), with the same linear term. When the comfort floor or the grid capacities cannot be held, the window gets the further terms described below.
 
+## Smoothing the compressor
+
+With hourly prices and 15-minute slots, every slot of an hour costs the same. The cost objective with `lambda = 0` is an LP, and the heat an hour needs can then be split in many ways at the same cost: four slots at a quarter of the power, or one at full power and three off. HiGHS returns a vertex of the problem, which is one of the uneven splits, so the compressor runs at full power for part of the hour and is off for the rest, and from one hour to the next it may alternate between the two.
+
+`ramp` adds an L1 penalty on the changes of the compressor's power (with several stores, of $\sum_s P_{s,t}$):
+
+$$
+\ldots + \rho_r \sum_{t=2}^{T} \lvert P_t - P_{t-1} \rvert
+\quad\text{as}\quad
+\ldots + \rho_r \sum_{t=2}^{T} d_t, \qquad d_t \ge P_t - P_{t-1}, \quad d_t \ge P_{t-1} - P_t
+$$
+
+with $\rho_r$ = `ramp` in EUR/kWh, on the same footing as the prices: a change of 1 kW between two slots costs as much as importing 1 kW for one slot at `ramp` EUR/kWh. Among schedules of the same cost, it picks the one that changes power the least, which within an hour of one price is one power for the whole hour. It stays linear, so the problem stays an LP on HiGHS, with one variable and two rows more per slot.
+
+How large: on a year of a 3 kW heat pump with a 10 kWh tank, losing 1 % per hour, at 15 minutes under hourly prices, `ramp = 0.002` took the hours whose four slots are not at one power from 33 % to 11 %, removed every reversal between full power and off, and raised the electricity cost by 0.06 % and the heat made by 0.05 %, for 1.3 times the LP's solve time. `0.001` is too weak with a tank that loses more (2 % per hour), and higher values start to give up real price differences for smoothness. The same percentages held for 6 and 12 kW heat pumps with their tanks scaled along.
+
+`lambda` smooths too, quadratically, but it turns the problem into a QP for OSQP: in the same comparison it took 3.8 times the LP's solve time, and OSQP's accuracy, after rounding, left a few Wh of heat unmet in some windows that have a schedule. The L1 penalty has a tie of its own: within an hour between two different levels, every monotone path has the same total change, so a single full step may still fall mid-hour. That is one step, never an alternation. `ramp` is read for `opt_objective = "cost"` only, where it is a price; with `lambda > 0` both apply, on OSQP. The default, 0, is the LP without it.
+
 ## Compressor first, backup heater second, comfort last
 
 The linear terms order the ways to cover the heat demand. They are built from the **heat price** $h$ of the window: the highest value that one kW of electric load can take in the window's objective, divided by the lowest positive COP when it is below 1, so that no kWh of heat from the compressor is worth more than $h$:
@@ -139,7 +157,7 @@ The linear terms order the ways to cover the heat demand. They are built from th
 | `"grid"` | $2 \left(\max_t \lvert L_t - G_t \rvert + P_c + P_b\right)$, the largest derivative of the squared net power |
 | weight `w` | `w` times the grid value (scaled as the net power term) plus `1 - w` times the cost value |
 
-and with `lambda > 0` the largest derivative of the ramping penalty, $4 \lambda P_c$, is added to it. Then:
+and with `lambda > 0` the largest derivative of the ramping penalty, $4 \lambda P_c$, is added to it, and with `ramp > 0` that of the L1 penalty, $2 \rho_r$. Then:
 
 * **The backup heater** pays $2h$ per kW of heat on top of its electricity, which the objective already sees like the compressor's. Its heat is therefore always more expensive than the compressor's, so it only runs for the heat the compressor cannot deliver, either because the compressor is at $P_c$, or because its COP is 0. It never runs to absorb a PV surplus or a cheap hour that the compressor could absorb.
 * **The gas backup** pays the same $2h$ per kW of heat, at the same rank (see [Gas backup](#gas-backup)).
@@ -230,6 +248,8 @@ $$
 $$
 
 It costs $10h$ per kW in the objective, between the backup heater and going below the comfort floor. So the solver uses the compressor and the backup heater to their limits before missing a capacity, and misses an import capacity before letting the tank cool below its floor. The heat pump switched off, with the tank cooling, always fits these bounds, so **every window has a solution**. When a capacity is still missed, a message says so, and the net power $L_t + P_t + B_t - G_t$ shows where.
+
+Each kW and slot of slack costs the same, so where the heat pump cannot avoid grid congestion over several slots, it is indifferent to how high the congestion is in any one of them. With `minimize_grid_congestion = "peak"`, as for the [battery's cost objective](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#unavoidable-grid-congestion-volume-or-peak), the window's highest congestion step on each side is priced too, at $h$ per kW ($0.1 \cdot 10h$), so the same kWh of congestion are spread evenly over the congested slots. It applies on every objective, only in the windows solved with slack.
 
 
 # Results

@@ -202,6 +202,35 @@ $$
 
   These rows and variables are added only when a capacity can be missed or is negative. With no capacity limits the problem is exactly the one described above.
 
+## Unavoidable grid congestion: volume or peak
+
+Every kW of slack costs the same penalty $\rho$ per time slot, $\rho = 10\,(2 \max_t \lvert\text{flow}_t\rvert + 1)$, far above any energy price:
+
+$$
+\ldots + \rho \sum_{t=1}^{T} \left(s^I_t + s^E_t\right)
+$$
+
+The net flow above the capacity is the **grid congestion**. The battery removes as many kWh of it as it can, and that is all the penalty asks. When it cannot clear a window, many schedules remove the same kWh, and under flat prices they all cost the same: the solver picks one of them, and it may leave the battery idle at the window's highest step and discharge at lower ones. This is the default, `minimize_grid_congestion = "volume"`.
+
+With `minimize_grid_congestion = "peak"`, one variable per direction bounds the slack of every slot from above, and it is priced too, at a tenth of the penalty:
+
+$$
+\ldots + \rho \sum_{t=1}^{T} \left(s^I_t + s^E_t\right) + 0.1\,\rho\left(z^I + z^E\right), \qquad
+s^I_t \le z^I, \quad s^E_t \le z^E \quad t \in T
+$$
+
+$z^I$ is the window's highest congestion step on the import side. Lowering it by 1 kW is worth less than a kW of congestion in one slot and far more than any price difference, so the battery still removes the most kWh of congestion it can, then takes them off the highest steps first, and only then looks at the cost. The congestion ends at one level across the slots it spans (water-filling).
+
+Use it where the height of the congestion matters more than its duration, such as the thermal limit of a transformer. What it costs:
+
+* **Solve time**: one variable and one row per slot that may be congested, and only in windows that have one. Over a year at 15 minutes it does not change the solve time, on the LP or on the MILP.
+* **Congested slots**: they go up, since every congested step ends a little over the capacity instead of some being cleared. This is the opposite of what the `"grid"` and combined objectives do, which *concentrate* the congestion on as few slots as possible (see `congestion_time` in `get_energy_kpis()`), and why `"peak"` is an option and not the default.
+* **Only the highest step of each window** is priced. A second, lower congestion episode in the same window is spread as with `"volume"` below that level.
+
+As an example, on a year at 15 minutes with a 400 kW import capacity, flat evening prices and an 800 kWh / 400 kW battery, `"peak"` brought the year's worst step above the capacity from 258 kW down to 206 kW and the mean of each day's worst step from 61 kW to 28 kW, with the same kWh above the capacity, the same solve time and an energy cost within 0.01 %, for about 42 % more slots over the capacity.
+
+`minimize_grid_congestion` is read by the `"cost"` objective only: the other objectives stop with an error on `"peak"`.
+
 ## Solver paths
 
 The combination of `lambda` and `cycle_cost` selects one of three formulations:
@@ -224,6 +253,8 @@ M^E_t = \min\!\left(EC_t,\; \max\!\left(G_t - L_t + B_d,\; 0\right)\right)
 $$
 
 This is the most accurate but also the most expensive path, since a branch-and-bound problem is solved for every optimization window.
+
+`minimize_grid_congestion = "peak"` adds its $z$ variables and rows to every path, the MILP, the LP and the QP alike.
 
 **LP path (`cycle_cost > 0`).** A positive cycle cost adds the linear term $\frac{c_{cyc}}{B_{cap}} D_t$ to the objective, which converts the per-cycle degradation cost into a per-kWh penalty on discharged power, so the optimizer trades energy cost savings against battery wear. This penalty alone makes simultaneous charging and discharging uneconomical, so the binary grid mode is dropped and the problem becomes a pure LP — substantially faster than the MILP. On this path the import and export bounds are tightened to their physically achievable values, which is what keeps the LP bounded when import prices are negative:
 

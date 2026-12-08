@@ -249,7 +249,7 @@ $$
 
 It costs $10h$ per kW in the objective, between the backup heater and going below the comfort floor. So the solver uses the compressor and the backup heater to their limits before missing a capacity, and misses an import capacity before letting the tank cool below its floor. The heat pump switched off, with the tank cooling, always fits these bounds, so **every window has a solution**. When a capacity is still missed, a message says so, and the net power $L_t + P_t + B_t - G_t$ shows where.
 
-Each kW and slot of slack costs the same, so where the heat pump has to miss a capacity over several slots, it is indifferent to how high the miss is in any one of them. With `capacity_miss = "peak"`, as for the [battery's cost objective](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#an-unavoidable-miss-volume-or-peak), the window's highest miss of each capacity is priced too, at $h$ per kW ($0.1 \cdot 10h$), so the same kWh above the capacity are spread evenly over the slots that miss it. It applies on every objective, only in the windows solved with slack.
+Each kW and slot of slack costs the same, so where the heat pump cannot avoid grid congestion over several slots, it is indifferent to how high the congestion is in any one of them. With `minimize_grid_congestion = "peak"`, as for the [battery's cost objective](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#unavoidable-grid-congestion-volume-or-peak), the window's highest congestion step on each side is priced too, at $h$ per kW ($0.1 \cdot 10h$), so the same kWh of congestion are spread evenly over the congested slots. It applies on every objective, only in the windows solved with slack.
 
 
 # Results

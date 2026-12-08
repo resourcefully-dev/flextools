@@ -560,8 +560,8 @@ tank_failure <- function(status) {
 #'   power: `ramp * sum(|P_t - P_{t-1}|)` over the window, in the objective's
 #'   price unit (EUR/kWh for `"cost"`), through one variable and two rows per
 #'   slot, so a `"cost"` window without `lambda` stays an LP
-#' @param capacity_miss `"volume"` or `"peak"`: with `"peak"` the highest
-#'   slack of the window is priced on top of the slack's volume (see
+#' @param minimize_grid_congestion `"volume"` or `"peak"`: with `"peak"` the
+#'   highest slack of the window is priced on top of the slack's volume (see
 #'   [optimization_peak_rows()])
 #' @param Pb numeric, backup heater cap (kW); 0 means no backup heater
 #' @param Pg numeric, gas backup cap (kW thermal); 0 means no gas backup. Its
@@ -621,7 +621,7 @@ tank_solve_window <- function(
   objective,
   lambda = 0,
   ramp = 0,
-  capacity_miss = "volume",
+  minimize_grid_congestion = "volume",
   Pb = 0,
   Pg = 0,
   soft = FALSE,
@@ -853,12 +853,12 @@ tank_solve_window <- function(
     idx_E <- take(n)
   }
   # Last, the L1 ramp penalty's `d_t >= |sum P_t - sum P_{t-1}|` for t = 2..n,
-  # and with `capacity_miss = "peak"` the peak term's `z`, one per capacity
-  # with slack (see optimization_peak_rows()). Without them the problem is
-  # the one solved before they existed.
+  # and with `minimize_grid_congestion = "peak"` the peak term's `z`, one per
+  # capacity with slack (see optimization_peak_rows()). Without them the
+  # problem is the one solved before they existed.
   n_ramp <- if (ramp > 0 && n > 1) n - 1 else 0
   idx_d <- take(n_ramp)
-  peak <- if (identical(capacity_miss, "peak") && soft_caps) {
+  peak <- if (identical(minimize_grid_congestion, "peak") && soft_caps) {
     optimization_peak_rows(
       list(idx_si, idx_se),
       list(slack_import_max, slack_export_max),
@@ -1701,10 +1701,11 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' before it lets the tank cool below its floor. The gas backup is not bound
 #' by the capacities at all. The heat pump off with the tank cooling always
 #' fits these bounds, so **every window has a schedule**.
-#' With `capacity_miss = "peak"` the window's highest miss of each capacity
-#' costs `0.1 * 10 * h` per kW on top, so the heat pump spreads the same kWh
-#' above the capacity evenly over the slots that miss it rather than in a few
-#' of them (see [add_battery_optimization()]'s `capacity_miss`).
+#' With `minimize_grid_congestion = "peak"` the window's highest congestion
+#' step of each capacity costs `0.1 * 10 * h` per kW on top, so the heat pump
+#' spreads the same kWh of congestion evenly over the congested slots rather
+#' than in a few of them (see [add_battery_optimization()]'s
+#' `minimize_grid_congestion`).
 #' A capacity left missed is reported with a message; compare the net flow
 #' `static + P + attr(, "backup_kw") - production` with the capacities to find
 #' where.
@@ -1804,12 +1805,13 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #'   real price differences for smoothness. Unlike `lambda`, it keeps the
 #'   problem an LP on HiGHS, adding one variable and two rows per slot. 0 is
 #'   the LP without it. With `lambda > 0` both apply, on OSQP.
-#' @param capacity_miss character, `"volume"` (default) or `"peak"`: how a
-#'   window that cannot hold the grid capacities spreads the miss (see
-#'   *Soft grid capacities*). `"volume"` prices every kW and slot above a
-#'   capacity alike, the results of flextools 1.27.0; `"peak"` also prices
-#'   the window's highest miss, so the same kWh above the capacity are spread
-#'   evenly. Only read in such windows, on every objective.
+#' @param minimize_grid_congestion character, `"volume"` (default) or
+#'   `"peak"`: what a window that cannot hold the grid capacities minimises
+#'   of its grid congestion (see *Soft grid capacities*). `"volume"`, the kWh
+#'   above the capacities: every kW and slot of congestion costs alike, the
+#'   results of flextools 1.27.0. `"peak"`, those kWh first and then the
+#'   window's highest congestion step, so the same kWh are spread evenly over
+#'   the congested slots. Only read in such windows, on every objective.
 #'
 #' @return numeric vector, the compressor's electric power (kW), one value per
 #'   `opt_data` row, rounded to 2 decimals: the optimised power in optimised
@@ -1910,7 +1912,7 @@ add_tank_optimization <- function(
   on_failure = c("flexible", "error"),
   stores = NULL,
   ramp = 0,
-  capacity_miss = c("volume", "peak")
+  minimize_grid_congestion = c("volume", "peak")
 ) {
   if (is.null(opt_data)) {
     stop("Error: `opt_data` parameter is empty.", call. = FALSE)
@@ -2114,7 +2116,9 @@ add_tank_optimization <- function(
       call. = FALSE
     )
   }
-  capacity_miss <- optimization_check_capacity_miss(capacity_miss)
+  minimize_grid_congestion <- optimization_check_grid_congestion(
+    minimize_grid_congestion
+  )
   tank_check_number(house_horizon_hours, "house_horizon_hours", 0, min_open = TRUE)
   if (is.null(Hcap) != is.null(Hloss)) {
     stop(
@@ -2338,7 +2342,7 @@ add_tank_optimization <- function(
       objective = opt_objective,
       lambda = lambda,
       ramp = ramp,
-      capacity_miss = capacity_miss,
+      minimize_grid_congestion = minimize_grid_congestion,
       Pb = Pb,
       Pg = Pg
     )

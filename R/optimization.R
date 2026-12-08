@@ -391,41 +391,45 @@ optimization_concentrate_slack <- function(
 }
 
 
-#' How an unavoidable grid-capacity miss is spread
+#' What to minimise of unavoidable grid congestion
 #'
-#' Checks the `capacity_miss` argument of [add_battery_optimization()] and
-#' [add_tank_optimization()]: `"volume"` (the default) prices the kWh above
-#' the capacity only, `"peak"` adds the window's highest miss on top.
+#' Checks the `minimize_grid_congestion` argument of
+#' [add_battery_optimization()] and [add_tank_optimization()]: `"volume"`
+#' (the default) prices the kWh above the grid capacity only, `"peak"` adds
+#' the window's highest congestion step on top.
 #'
-#' @param capacity_miss character, `"volume"` or `"peak"`
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"`
 #'
 #' @return the chosen value
 #' @keywords internal
 #'
-optimization_check_capacity_miss <- function(capacity_miss) {
+optimization_check_grid_congestion <- function(minimize_grid_congestion) {
   choices <- c("volume", "peak")
-  if (identical(capacity_miss, choices)) {
+  if (identical(minimize_grid_congestion, choices)) {
     return("volume")
   }
   if (
-    !is.character(capacity_miss) || length(capacity_miss) != 1 ||
-      is.na(capacity_miss) || !(capacity_miss %in% choices)
+    !is.character(minimize_grid_congestion) ||
+      length(minimize_grid_congestion) != 1 ||
+      is.na(minimize_grid_congestion) ||
+      !(minimize_grid_congestion %in% choices)
   ) {
     stop(
-      "Error: `capacity_miss` must be \"volume\" or \"peak\".",
+      "Error: `minimize_grid_congestion` must be \"volume\" or \"peak\".",
       call. = FALSE
     )
   }
-  capacity_miss
+  minimize_grid_congestion
 }
 
 
-#' Price of the highest grid-capacity miss, relative to the miss's volume
+#' Price of the highest grid congestion, relative to its volume
 #'
-#' With `capacity_miss = "peak"`, the highest miss of a window costs this
-#' fraction of the slack penalty per kW, on top of the penalty every kW and
-#' slot of the miss already pays. Below 1, so the volume missed still comes
-#' first; far above any energy price, so the peak comes before the cost.
+#' With `minimize_grid_congestion = "peak"`, the highest congestion step of a
+#' window (its largest slack) costs this fraction of the slack penalty per kW,
+#' on top of the penalty every kW and slot of congestion already pays. Below
+#' 1, so the volume comes first; far above any energy price, so the peak
+#' comes before the cost.
 #'
 #' @return numeric scalar
 #' @keywords internal

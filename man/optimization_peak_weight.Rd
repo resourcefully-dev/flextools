@@ -2,7 +2,7 @@
 % Please edit documentation in R/optimization.R
 \name{optimization_peak_weight}
 \alias{optimization_peak_weight}
-\title{Price of the highest grid-capacity miss, relative to the miss's volume}
+\title{Price of the highest grid congestion, relative to its volume}
 \usage{
 optimization_peak_weight()
 }
@@ -10,9 +10,10 @@ optimization_peak_weight()
 numeric scalar
 }
 \description{
-With \code{capacity_miss = "peak"}, the highest miss of a window costs this
-fraction of the slack penalty per kW, on top of the penalty every kW and
-slot of the miss already pays. Below 1, so the volume missed still comes
-first; far above any energy price, so the peak comes before the cost.
+With \code{minimize_grid_congestion = "peak"}, the highest congestion step of a
+window (its largest slack) costs this fraction of the slack penalty per kW,
+on top of the penalty every kW and slot of congestion already pays. Below
+1, so the volume comes first; far above any energy price, so the peak
+comes before the cost.
 }
 \keyword{internal}

@@ -470,7 +470,7 @@ battery_solve_cost_unified_window <- function(
   q_B = NULL,
   SOCref = SOCini,
   window = NULL,
-  capacity_miss = "volume"
+  minimize_grid_congestion = "volume"
 ) {
   G <- round(G, 2)
   L <- round(L, 2)
@@ -523,12 +523,12 @@ battery_solve_cost_unified_window <- function(
     c(pmax(import_capacity, L - G), pmax(export_capacity, G - L))
   )
 
-  # With `capacity_miss = "peak"`, the window's highest miss is priced on top
-  # of its volume (see optimization_peak_rows()). Every path below appends it
+  # With `minimize_grid_congestion = "peak"`, the window's highest congestion
+  # is priced on top of its volume (see optimization_peak_rows()). Every path below appends it
   # after its own variables; `lead` is the number of variables preceding the
   # slack block, and `nv` the number of variables so far. Without a slot that
   # may miss a capacity nothing is appended, so the problem is unchanged.
-  peak <- identical(capacity_miss, "peak") && soft_caps
+  peak <- identical(minimize_grid_congestion, "peak") && soft_caps
   peak_price <- optimization_peak_weight() * penalty
   peak_rows <- function(lead, nv) {
     if (!peak) {
@@ -1005,7 +1005,7 @@ battery_cost_window <- function(
   cycle_cost = 0,
   SOCref = SOCini,
   window = NULL,
-  capacity_miss = "volume"
+  minimize_grid_congestion = "volume"
 ) {
   n <- length(G)
 
@@ -1036,7 +1036,7 @@ battery_cost_window <- function(
     q_B = if (!is.null(P_B)) rep(0, n) else NULL,
     SOCref = SOCref,
     window = window,
-    capacity_miss = capacity_miss
+    minimize_grid_congestion = minimize_grid_congestion
   )
 }
 
@@ -1236,11 +1236,12 @@ battery_combined_window <- function(
 #' reduces the number of slots in violation (see `get_energy_kpis()`'s
 #' `congestion_time`).
 #'
-#' Under `"cost"` the miss is not concentrated: every kW and slot above a
-#' capacity costs the same, so by default the solver is indifferent to how the
-#' miss is spread, and with flat prices it may leave the battery idle at the
-#' window's highest step and discharge at lower ones. `capacity_miss = "peak"`
-#' makes it lower the highest step first (see `capacity_miss`).
+#' Under `"cost"` the congestion is not concentrated: every kW and slot above
+#' a capacity costs the same, so by default the solver is indifferent to how
+#' the congestion is spread, and with flat prices it may leave the battery
+#' idle at the window's highest step and discharge at lower ones.
+#' `minimize_grid_congestion = "peak"` makes it lower the highest step first
+#' (see `minimize_grid_congestion`).
 #'
 #' @param opt_objective character or numeric.
 #' `"grid"` (default), `"capacity"`, `"cost"`, or a numeric weight `w`
@@ -1282,31 +1283,34 @@ battery_combined_window <- function(
 #'   penalty on battery discharge so the optimizer trades off energy cost
 #'   savings against battery wear. When positive, the problem is solved as a
 #'   pure LP (no binary variables) which is substantially faster than the default MILP.
-#' @param capacity_miss character, how `"cost"` spreads a miss of
-#'   `import_capacity` or `export_capacity` the battery cannot avoid:
+#' @param minimize_grid_congestion character, what `"cost"` minimises of the
+#'   grid congestion the battery cannot avoid, that is of the net flow above
+#'   `import_capacity` or `export_capacity`:
 #'
-#'   - `"volume"` (default): each kW and slot above the capacity costs a
-#'     penalty far above any energy price, and that is all. The battery
-#'     removes as many kWh above the capacity as it can, but among the ways
-#'     of doing so it is indifferent to which steps it shaves: with flat
-#'     prices it may sit idle at the window's highest step and discharge at
-#'     lower ones. The results of flextools 1.27.0.
-#'   - `"peak"`: on top of that, the window's highest miss costs
-#'     `0.1` times the penalty per kW, so the battery takes the same kWh off
-#'     the highest steps first and the miss is cut to one level across the
-#'     slots it spans (water-filling). Use it where the height of an overload
-#'     matters, such as a transformer's thermal limit. It keeps the kWh above
-#'     the capacity first, then the height of the highest step, then the
-#'     cost, and costs one variable plus one row per slot that may miss a
-#'     capacity, only in windows that have one: the solve time does not move
-#'     on the LP or on the MILP. The price is the number of slots in
-#'     violation (`congestion_time`), which goes up, as every overloaded step
-#'     ends a little over instead of some being cleared. Only the highest
-#'     miss of each window is priced, so a second, lower overload episode in
-#'     the same window is spread as with `"volume"` below that level.
+#'   - `"volume"` (default): the kWh above the capacity. Each kW and slot of
+#'     congestion costs a penalty far above any energy price, and that is
+#'     all: the battery removes as many kWh of congestion as it can, but
+#'     among the ways of doing so it is indifferent to which steps it shaves.
+#'     With flat prices it may sit idle at the window's highest step and
+#'     discharge at lower ones. The results of flextools 1.27.0.
+#'   - `"peak"`: the kWh above the capacity first, then the height of the
+#'     highest step. On top of the penalty, the window's highest congestion
+#'     step costs `0.1` times it per kW, so the battery takes the same kWh off
+#'     the highest steps first and the congestion is cut to one level across
+#'     the slots it spans (water-filling); the energy cost comes after both.
+#'     Use it where the height of the congestion matters, such as a
+#'     transformer's thermal limit. It costs one variable plus one row per
+#'     slot that may be congested, only in windows that have one: the solve
+#'     time does not move on the LP or on the MILP. The price is the number
+#'     of congested slots (`congestion_time`), which goes up, as every
+#'     congested step ends a little over instead of some being cleared. Only
+#'     the highest step of each window is priced, so a second, lower
+#'     congestion episode in the same window is spread as with `"volume"`
+#'     below that level.
 #'
-#'   `"grid"`, `"capacity"` and numeric weights concentrate the miss instead
-#'   (see above) and stop with an error on `"peak"`.
+#'   `"grid"`, `"capacity"` and numeric weights concentrate the congestion on
+#'   as few slots as possible instead (see above) and stop with an error on
+#'   `"peak"`.
 #'
 #' @return numeric vector
 #' @export
@@ -1345,7 +1349,7 @@ add_battery_optimization <- function(
   charge_eff = 1,
   discharge_eff = 1,
   cycle_cost = 0,
-  capacity_miss = c("volume", "peak")
+  minimize_grid_congestion = c("volume", "peak")
 ) {
   if (is.null(opt_data)) {
     stop("Error: `opt_data` parameter is empty.")
@@ -1389,10 +1393,14 @@ add_battery_optimization <- function(
     }
   }
 
-  capacity_miss <- optimization_check_capacity_miss(capacity_miss)
-  if (capacity_miss == "peak" && !identical(opt_objective, "cost")) {
+  minimize_grid_congestion <- optimization_check_grid_congestion(
+    minimize_grid_congestion
+  )
+  if (
+    minimize_grid_congestion == "peak" && !identical(opt_objective, "cost")
+  ) {
     stop(
-      "Error: `capacity_miss = \"peak\"` applies to `opt_objective = \"cost\"` only.",
+      "Error: `minimize_grid_congestion = \"peak\"` applies to `opt_objective = \"cost\"` only.",
       call. = FALSE
     )
   }
@@ -1472,7 +1480,7 @@ add_battery_optimization <- function(
         cycle_cost = cycle_cost,
         SOCref = SOCini,
         window = format(.x$datetime[1], "%Y-%m-%d %H:%M:%S %Z"),
-        capacity_miss = capacity_miss
+        minimize_grid_congestion = minimize_grid_congestion
       )
       SOC_start <- SOC_start + 100 * sum(B_windows[[w]]) / Bcap_scaled
       SOC_start <- min(max(SOC_start, SOCmin), SOCmax)

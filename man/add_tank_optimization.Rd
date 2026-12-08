@@ -25,7 +25,7 @@ add_tank_optimization(
   on_failure = c("flexible", "error"),
   stores = NULL,
   ramp = 0,
-  capacity_miss = c("volume", "peak")
+  minimize_grid_congestion = c("volume", "peak")
 )
 }
 \arguments{
@@ -133,12 +133,13 @@ real price differences for smoothness. Unlike \code{lambda}, it keeps the
 problem an LP on HiGHS, adding one variable and two rows per slot. 0 is
 the LP without it. With \code{lambda > 0} both apply, on OSQP.}
 
-\item{capacity_miss}{character, \code{"volume"} (default) or \code{"peak"}: how a
-window that cannot hold the grid capacities spreads the miss (see
-\emph{Soft grid capacities}). \code{"volume"} prices every kW and slot above a
-capacity alike, the results of flextools 1.27.0; \code{"peak"} also prices
-the window's highest miss, so the same kWh above the capacity are spread
-evenly. Only read in such windows, on every objective.}
+\item{minimize_grid_congestion}{character, \code{"volume"} (default) or
+\code{"peak"}: what a window that cannot hold the grid capacities minimises
+of its grid congestion (see \emph{Soft grid capacities}). \code{"volume"}, the kWh
+above the capacities: every kW and slot of congestion costs alike, the
+results of flextools 1.27.0. \code{"peak"}, those kWh first and then the
+window's highest congestion step, so the same kWh are spread evenly over
+the congested slots. Only read in such windows, on every objective.}
 }
 \value{
 numeric vector, the compressor's electric power (kW), one value per
@@ -395,10 +396,11 @@ their limits before it misses a capacity, and misses an import capacity
 before it lets the tank cool below its floor. The gas backup is not bound
 by the capacities at all. The heat pump off with the tank cooling always
 fits these bounds, so \strong{every window has a schedule}.
-With \code{capacity_miss = "peak"} the window's highest miss of each capacity
-costs \code{0.1 * 10 * h} per kW on top, so the heat pump spreads the same kWh
-above the capacity evenly over the slots that miss it rather than in a few
-of them (see \code{\link[=add_battery_optimization]{add_battery_optimization()}}'s \code{capacity_miss}).
+With \code{minimize_grid_congestion = "peak"} the window's highest congestion
+step of each capacity costs \code{0.1 * 10 * h} per kW on top, so the heat pump
+spreads the same kWh of congestion evenly over the congested slots rather
+than in a few of them (see \code{\link[=add_battery_optimization]{add_battery_optimization()}}'s
+\code{minimize_grid_congestion}).
 A capacity left missed is reported with a message; compare the net flow
 \code{static + P + attr(, "backup_kw") - production} with the capacities to find
 where.

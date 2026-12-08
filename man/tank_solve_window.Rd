@@ -22,7 +22,7 @@ tank_solve_window(
   objective,
   lambda = 0,
   ramp = 0,
-  capacity_miss = "volume",
+  minimize_grid_congestion = "volume",
   Pb = 0,
   Pg = 0,
   soft = FALSE,
@@ -74,8 +74,8 @@ power: \verb{ramp * sum(|P_t - P_\{t-1\}|)} over the window, in the objective's
 price unit (EUR/kWh for \code{"cost"}), through one variable and two rows per
 slot, so a \code{"cost"} window without \code{lambda} stays an LP}
 
-\item{capacity_miss}{\code{"volume"} or \code{"peak"}: with \code{"peak"} the highest
-slack of the window is priced on top of the slack's volume (see
+\item{minimize_grid_congestion}{\code{"volume"} or \code{"peak"}: with \code{"peak"} the
+highest slack of the window is priced on top of the slack's volume (see
 \code{\link[=optimization_peak_rows]{optimization_peak_rows()}})}
 
 \item{Pb}{numeric, backup heater cap (kW); 0 means no backup heater}

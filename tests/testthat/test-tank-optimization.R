@@ -1787,9 +1787,9 @@ test_that("ramp is checked and applies to the cost objective only", {
 })
 
 
-# capacity_miss ---------------------------------------------------------------
+# minimize_grid_congestion ---------------------------------------------------------------
 
-test_that("capacity_miss = \"peak\" spreads the tank's import miss evenly", {
+test_that("minimize_grid_congestion = \"peak\" spreads the tank's import miss evenly", {
   # Hourly: 10 kW of static load from 16:00 to 20:00 against a 10.5 kW
   # capacity, with 6 kW of heat from 17:00 to 19:00 that a 3 kWh tank cannot
   # hold. The heat pump has to miss the capacity, by the same kWh either way.
@@ -1799,9 +1799,9 @@ test_that("capacity_miss = \"peak\" spreads the tank's import miss evenly", {
   d$price_imported <- 0.2
   d$static[17:21] <- 10
   d$import_capacity <- 10.5
-  run <- function(capacity_miss) {
+  run <- function(minimize_grid_congestion) {
     suppressMessages(add_tank_optimization(
-      d, "cost", Tcap = 3, Pc = 3, capacity_miss = capacity_miss
+      d, "cost", Tcap = 3, Pc = 3, minimize_grid_congestion = minimize_grid_congestion
     ))
   }
   over <- function(P) pmax(d$static + as.numeric(P) - d$import_capacity, 0)
@@ -1817,7 +1817,7 @@ test_that("capacity_miss = \"peak\" spreads the tank's import miss evenly", {
   d$import_capacity <- 20
   expect_identical(run("peak"), run("volume"))
   expect_error(
-    add_tank_optimization(d, "cost", Tcap = 3, Pc = 3, capacity_miss = "short"),
-    "capacity_miss"
+    add_tank_optimization(d, "cost", Tcap = 3, Pc = 3, minimize_grid_congestion = "short"),
+    "minimize_grid_congestion"
   )
 })

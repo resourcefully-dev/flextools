@@ -20,7 +20,7 @@ add_battery_optimization(
   charge_eff = 1,
   discharge_eff = 1,
   cycle_cost = 0,
-  capacity_miss = c("volume", "peak")
+  minimize_grid_congestion = c("volume", "peak")
 )
 }
 \arguments{
@@ -52,11 +52,12 @@ marginally over. Both leave the same volume unserved, but only the former
 reduces the number of slots in violation (see \code{get_energy_kpis()}'s
 \code{congestion_time}).
 
-Under \code{"cost"} the miss is not concentrated: every kW and slot above a
-capacity costs the same, so by default the solver is indifferent to how the
-miss is spread, and with flat prices it may leave the battery idle at the
-window's highest step and discharge at lower ones. \code{capacity_miss = "peak"}
-makes it lower the highest step first (see \code{capacity_miss}).}
+Under \code{"cost"} the congestion is not concentrated: every kW and slot above
+a capacity costs the same, so by default the solver is indifferent to how
+the congestion is spread, and with flat prices it may leave the battery
+idle at the window's highest step and discharge at lower ones.
+\code{minimize_grid_congestion = "peak"} makes it lower the highest step first
+(see \code{minimize_grid_congestion}).}
 
 \item{opt_objective}{character or numeric.
 \code{"grid"} (default), \code{"capacity"}, \code{"cost"}, or a numeric weight \code{w}
@@ -112,32 +113,35 @@ penalty on battery discharge so the optimizer trades off energy cost
 savings against battery wear. When positive, the problem is solved as a
 pure LP (no binary variables) which is substantially faster than the default MILP.}
 
-\item{capacity_miss}{character, how \code{"cost"} spreads a miss of
-\code{import_capacity} or \code{export_capacity} the battery cannot avoid:
+\item{minimize_grid_congestion}{character, what \code{"cost"} minimises of the
+grid congestion the battery cannot avoid, that is of the net flow above
+\code{import_capacity} or \code{export_capacity}:
 \itemize{
-\item \code{"volume"} (default): each kW and slot above the capacity costs a
-penalty far above any energy price, and that is all. The battery
-removes as many kWh above the capacity as it can, but among the ways
-of doing so it is indifferent to which steps it shaves: with flat
-prices it may sit idle at the window's highest step and discharge at
-lower ones. The results of flextools 1.27.0.
-\item \code{"peak"}: on top of that, the window's highest miss costs
-\code{0.1} times the penalty per kW, so the battery takes the same kWh off
-the highest steps first and the miss is cut to one level across the
-slots it spans (water-filling). Use it where the height of an overload
-matters, such as a transformer's thermal limit. It keeps the kWh above
-the capacity first, then the height of the highest step, then the
-cost, and costs one variable plus one row per slot that may miss a
-capacity, only in windows that have one: the solve time does not move
-on the LP or on the MILP. The price is the number of slots in
-violation (\code{congestion_time}), which goes up, as every overloaded step
-ends a little over instead of some being cleared. Only the highest
-miss of each window is priced, so a second, lower overload episode in
-the same window is spread as with \code{"volume"} below that level.
+\item \code{"volume"} (default): the kWh above the capacity. Each kW and slot of
+congestion costs a penalty far above any energy price, and that is
+all: the battery removes as many kWh of congestion as it can, but
+among the ways of doing so it is indifferent to which steps it shaves.
+With flat prices it may sit idle at the window's highest step and
+discharge at lower ones. The results of flextools 1.27.0.
+\item \code{"peak"}: the kWh above the capacity first, then the height of the
+highest step. On top of the penalty, the window's highest congestion
+step costs \code{0.1} times it per kW, so the battery takes the same kWh off
+the highest steps first and the congestion is cut to one level across
+the slots it spans (water-filling); the energy cost comes after both.
+Use it where the height of the congestion matters, such as a
+transformer's thermal limit. It costs one variable plus one row per
+slot that may be congested, only in windows that have one: the solve
+time does not move on the LP or on the MILP. The price is the number
+of congested slots (\code{congestion_time}), which goes up, as every
+congested step ends a little over instead of some being cleared. Only
+the highest step of each window is priced, so a second, lower
+congestion episode in the same window is spread as with \code{"volume"}
+below that level.
 }
 
-\code{"grid"}, \code{"capacity"} and numeric weights concentrate the miss instead
-(see above) and stop with an error on \code{"peak"}.}
+\code{"grid"}, \code{"capacity"} and numeric weights concentrate the congestion on
+as few slots as possible instead (see above) and stop with an error on
+\code{"peak"}.}
 }
 \value{
 numeric vector

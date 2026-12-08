@@ -1053,7 +1053,7 @@ test_that("a cost window without a solution is a warning naming it", {
 })
 
 
-# capacity_miss ----------------------------------------------------------------
+# minimize_grid_congestion ----------------------------------------------------------------
 
 # One day of 15 minutes at a flat price: a 70 kW base with an evening bump
 # peaking at 120 kW at 19:00, against a 100 kW import capacity. The site is
@@ -1085,7 +1085,7 @@ water_level <- function(over, energy, dt = 0.25) {
   )$root
 }
 
-test_that("capacity_miss = \"peak\" shaves the highest step first on cost", {
+test_that("minimize_grid_congestion = \"peak\" shaves the highest step first on cost", {
   opt_data <- peak_miss_data()
   over0 <- pmax(opt_data$static - 100, 0)
   level <- water_level(over0, 15)
@@ -1096,14 +1096,14 @@ test_that("capacity_miss = \"peak\" shaves the highest step first on cost", {
     list(cycle_cost = 0, lambda = 0.01)
   )
   for (case in cases) {
-    run <- function(capacity_miss) {
+    run <- function(minimize_grid_congestion) {
       suppressMessages(add_battery_optimization(
         opt_data,
         opt_objective = "cost",
         Bcap = 15, Bc = 20, Bd = 20, SOCini = 100,
         cycle_cost = case$cycle_cost,
         lambda = case$lambda,
-        capacity_miss = capacity_miss
+        minimize_grid_congestion = minimize_grid_congestion
       ))
     }
     over_volume <- pmax(opt_data$static + run("volume") - 100, 0)
@@ -1123,7 +1123,7 @@ test_that("capacity_miss = \"peak\" shaves the highest step first on cost", {
   expect_gt(max(pmax(opt_data$static + B_volume - 100, 0)), level + 5)
 })
 
-test_that("capacity_miss = \"peak\" levels an export miss the same way", {
+test_that("minimize_grid_congestion = \"peak\" levels an export miss the same way", {
   # The bump as PV above a 0 kW export capacity, into an empty 15 kWh battery
   opt_data <- peak_miss_data()
   surplus <- pmax(opt_data$static - 100, 0)
@@ -1135,7 +1135,7 @@ test_that("capacity_miss = \"peak\" levels an export miss the same way", {
   for (cycle_cost in c(0, 50)) {
     B <- suppressMessages(add_battery_optimization(
       opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, SOCini = 0,
-      cycle_cost = cycle_cost, capacity_miss = "peak"
+      cycle_cost = cycle_cost, minimize_grid_congestion = "peak"
     ))
     exported_over <- pmax(opt_data$production - B, 0)
     expect_equal(max(exported_over), level, tolerance = 0.01)
@@ -1143,7 +1143,7 @@ test_that("capacity_miss = \"peak\" levels an export miss the same way", {
   }
 })
 
-test_that("capacity_miss = \"peak\" changes nothing without a missed capacity", {
+test_that("minimize_grid_congestion = \"peak\" changes nothing without a missed capacity", {
   opt_data <- peak_miss_data()
   opt_data$import_capacity <- 130
   for (cycle_cost in c(0, 50)) {
@@ -1153,38 +1153,38 @@ test_that("capacity_miss = \"peak\" changes nothing without a missed capacity", 
     )
     B_peak <- add_battery_optimization(
       opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, SOCini = 100,
-      cycle_cost = cycle_cost, capacity_miss = "peak"
+      cycle_cost = cycle_cost, minimize_grid_congestion = "peak"
     )
     expect_identical(B_peak, B_volume)
   }
 })
 
-test_that("capacity_miss is checked and applies to the cost objective only", {
+test_that("minimize_grid_congestion is checked and applies to the cost objective only", {
   opt_data <- peak_miss_data()
   expect_error(
     add_battery_optimization(
-      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, capacity_miss = "short"
+      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, minimize_grid_congestion = "short"
     ),
-    "capacity_miss"
+    "minimize_grid_congestion"
   )
   expect_error(
     add_battery_optimization(
       opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20,
-      capacity_miss = c("peak", "volume")
+      minimize_grid_congestion = c("peak", "volume")
     ),
-    "capacity_miss"
+    "minimize_grid_congestion"
   )
   for (objective in list("grid", "capacity", 0.5)) {
     expect_error(
       add_battery_optimization(
         opt_data, objective, Bcap = 15, Bc = 20, Bd = 20,
-        capacity_miss = "peak"
+        minimize_grid_congestion = "peak"
       ),
       "applies to `opt_objective = \"cost\"` only"
     )
   }
   # A weight of 0 is the cost objective
   expect_no_error(suppressMessages(add_battery_optimization(
-    opt_data, 0, Bcap = 15, Bc = 20, Bd = 20, capacity_miss = "peak"
+    opt_data, 0, Bcap = 15, Bc = 20, Bd = 20, minimize_grid_congestion = "peak"
   )))
 })

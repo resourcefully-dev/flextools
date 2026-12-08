@@ -4,9 +4,10 @@ Two optional linear terms for ties the solvers broke arbitrarily at 15-minute
 steps. Both default to off, so existing results do not change, and both keep
 the problems on HiGHS.
 
-* New: `add_battery_optimization(capacity_miss = "peak")` for the `"cost"`
-  objective. A miss of `import_capacity` or `export_capacity` the battery
-  cannot avoid costs the same penalty per kW and slot wherever it falls, so
+* New: `add_battery_optimization(minimize_grid_congestion = "peak")` for the
+  `"cost"` objective. Grid congestion (net flow above `import_capacity` or
+  `export_capacity`) the battery cannot avoid costs the same penalty per kW
+  and slot wherever it falls, so
   with flat prices the battery could sit idle at the window's highest step
   and discharge at lower ones. With `"peak"`, one variable per direction
   bounds every slot's slack and costs a tenth of that penalty per kW: the
@@ -17,7 +18,7 @@ the problems on HiGHS.
   limit went from 258 to 206 kW and the mean daily worst from 61 to 28 kW,
   with the same kWh above the limit and the same solve time, for about 42 %
   more slots over the limit. `"volume"` (default) is the behaviour so far.
-  The other objectives concentrate the miss on as few slots as possible
+  The other objectives concentrate the congestion on as few slots as possible
   instead, and stop with an error on `"peak"`.
 * New: `add_tank_optimization(ramp = 0)`, an L1 penalty
   `ramp * sum |P[t] - P[t-1]|` on the compressor's power, in EUR/kWh, for
@@ -29,9 +30,9 @@ the problems on HiGHS.
   instead of 33 % and no reversals, for 0.06 % more electricity cost and 1.3
   times the solve time. `lambda` and its QP are unchanged; with both, both
   apply.
-* New: `add_tank_optimization(capacity_miss = "peak")`: the same peak term on
-  the slack of a window solved with soft grid capacities, on every
-  objective.
+* New: `add_tank_optimization(minimize_grid_congestion = "peak")`: the same
+  peak term on the slack of a window solved with soft grid capacities, on
+  every objective.
 * The heat price of a tank window adds the L1 penalty's largest derivative,
   `2 * ramp`, so the backup, the slack and the comfort floor keep their rank.
 

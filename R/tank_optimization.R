@@ -600,7 +600,10 @@ tank_failure <- function(status) {
 #'   `status`; when the window has no solution, `power` is `NULL` and `status`
 #'   says why (see `tank_failure()`). With more than one store, `power`,
 #'   `backup`, `gas` and `house` are matrices with one column per store
-#'   (`house` 0 in the columns of stores without one).
+#'   (`house` 0 in the columns of stores without one). With `soft`, also
+#'   `unmet`, the unmet heat of the solution over the window, and
+#'   `unmet_cap`, the cap it was held to: the least unmet heat any schedule
+#'   leaves (kWh, `NULL` without `soft`).
 #' @keywords internal
 #'
 tank_solve_window <- function(
@@ -1076,6 +1079,9 @@ tank_solve_window <- function(
     A <- rbind(A, A_unmet)
     lower <- c(lower, 0)
     upper <- c(upper, U_cap)
+    # Its position, for the cap set below: rows are appended after it (the
+    # ramp and the peak term), so it is not the last row
+    row_unmet <- length(upper)
   }
 
   if (n_ramp > 0) {
@@ -1131,7 +1137,8 @@ tank_solve_window <- function(
       return(tank_failure(paste0("HiGHS: ", least$status_message)))
     }
     U_least <- sum(pmax(least$primal_solution[all_U], 0))
-    upper[length(upper)] <- U_least * (1 + 1e-6) + 1e-6
+    U_cap <- U_least * (1 + 1e-6) + 1e-6
+    upper[row_unmet] <- U_cap
   }
 
   scale <- if (with_flows) mean(PI)^2 else 1
@@ -1351,16 +1358,25 @@ tank_solve_window <- function(
       }
     }
   }
+  # With a soft floor, the unmet heat the solver let in and its cap, the least
+  # any schedule leaves (kWh), so the caller can report them
+  unmet <- if (soft) sum(pmax(x[all_U], 0)) * dt else NULL
+  unmet_cap <- if (soft) U_cap * dt else NULL
   if (m == 1) {
     return(list(
       power = P[, 1],
       backup = B[, 1],
       gas = H[, 1],
       house = if (with_house) F_house[, 1] else NULL,
-      status = "optimal"
+      status = "optimal",
+      unmet = unmet,
+      unmet_cap = unmet_cap
     ))
   }
-  list(power = P, backup = B, gas = H, house = F_house, status = "optimal")
+  list(
+    power = P, backup = B, gas = H, house = F_house, status = "optimal",
+    unmet = unmet, unmet_cap = unmet_cap
+  )
 }
 
 
@@ -2378,6 +2394,17 @@ add_tank_optimization <- function(
       window_args$slack_import_max <- slack_import_max
       window_args$slack_export_max <- slack_export_max
       sol <- do.call(tank_solve_window, window_args)
+      if (!is.null(sol$power)) {
+        # One line per window: the soft pass prices the floor and the
+        # capacities instead of holding them, so its unmet heat must stay at
+        # the least any schedule leaves, and a run should show where it went
+        message(sprintf(
+          "Tank window starting %s solved with the soft floor and soft grid capacities: unmet heat %.2f kWh, at most %.2f kWh (the least any schedule leaves).",
+          format(dttm_seq[start], "%Y-%m-%d %H:%M:%S %Z"),
+          sol$unmet,
+          sol$unmet_cap
+        ))
+      }
     }
 
     if (is.null(sol$power)) {

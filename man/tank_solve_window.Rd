@@ -124,7 +124,10 @@ from the tank to the house \code{house} (kW, \code{NULL} without a house) and th
 \code{status}; when the window has no solution, \code{power} is \code{NULL} and \code{status}
 says why (see \code{tank_failure()}). With more than one store, \code{power},
 \code{backup}, \code{gas} and \code{house} are matrices with one column per store
-(\code{house} 0 in the columns of stores without one).
+(\code{house} 0 in the columns of stores without one). With \code{soft}, also
+\code{unmet}, the unmet heat of the solution over the window, and
+\code{unmet_cap}, the cap it was held to: the least unmet heat any schedule
+leaves (kWh, \code{NULL} without \code{soft}).
 }
 \description{
 One compressor behind one or more stores. Every per-store argument (\code{Q},

@@ -1821,3 +1821,96 @@ test_that("minimize_grid_congestion = \"peak\" spreads the tank's import miss ev
     "minimize_grid_congestion"
   )
 })
+
+
+# The soft pass's unmet heat cap ----------------------------------------------
+
+# Two stores behind a 2 kW compressor, one day of 15 minutes under a 3 kW
+# import capacity that a 2.5 kW household load leaves 0.5 kW of. The static
+# schedule (1 kW to each store) serves both demands but misses the capacity
+# in every slot, so the hard solve fails and the window goes to the soft
+# pass, with slack on the import capacity.
+soft_two_store_data <- function() {
+  n <- 96
+  h <- (seq_len(n) - 1) %/% 4
+  tibble(
+    datetime = as.POSIXct("2025-01-16", tz = "UTC") + 900 * (seq_len(n) - 1),
+    production = 0,
+    static = 2.5,
+    heat_demand_dhw = ifelse(h %in% 18:19, 2.4, 0.3),
+    cop_dhw = 2.5,
+    flexible_dhw = 1,
+    heat_demand_sh = 3,
+    cop_sh = 3.5,
+    flexible_sh = 1,
+    price_imported = ifelse(h < 6, 0.1, 0.3),
+    price_exported = 0,
+    import_capacity = 3,
+    export_capacity = Inf
+  )
+}
+
+soft_run <- function(d, ...) {
+  messages <- character(0)
+  P <- withCallingHandlers(
+    add_tank_optimization(
+      d, "cost",
+      Tcap = c(2, 10), Pc = 2, loss = 1, stores = c("dhw", "sh"), ...
+    ),
+    message = function(m) {
+      messages <<- c(messages, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    }
+  )
+  soft <- grep("solved with the soft floor", messages, value = TRUE)
+  list(
+    P = P,
+    unmet = sum(unlist(attr(P, "unmet_heat_kw"))) / 4,
+    soft = soft,
+    cap = as.numeric(sub(".*at most ([0-9.]+) kWh.*", "\\1", soft))
+  )
+}
+
+test_that("the soft pass holds unmet heat to the least, with ramp and peak rows", {
+  # Up to 1.28.0 the cap on the unmet heat went to the last row of the
+  # problem, which the ramp and the peak term had become: the unmet heat was
+  # free and uncapped, and the cost LP served the demand with it.
+  d <- soft_two_store_data()
+  # The static schedule serves both stores: no unmet heat to be had
+  expect_true(all(d$cop_dhw * d$flexible_dhw >= d$heat_demand_dhw))
+  expect_true(all(d$cop_sh * d$flexible_sh >= d$heat_demand_sh))
+  base <- soft_run(d)
+  for (args in list(
+    list(ramp = 0.002),
+    list(minimize_grid_congestion = "peak"),
+    list(ramp = 0.002, minimize_grid_congestion = "peak")
+  )) {
+    run <- do.call(soft_run, c(list(d), args))
+    label <- paste(names(args), collapse = " + ")
+    # The window went to the soft pass, and says so once
+    expect_length(run$soft, 1)
+    expect_match(run$soft, "2025-01-16 00:00:00 UTC")
+    # Its unmet heat is at most the least any schedule leaves, which is
+    # (near) none here
+    expect_lte(run$unmet, run$cap + 0.02, label = label)
+    expect_lte(run$unmet, 0.05, label = label)
+    expect_equal(run$unmet, base$unmet, tolerance = 0.05, label = label)
+    # The heat pump runs: the demand is served with electricity
+    expect_gt(sum(run$P) / 4, 0.9 * sum(base$P) / 4, label = label)
+  }
+})
+
+test_that("the soft pass holds unmet heat to the least when some is unavoidable", {
+  # The hot-water peak beyond what the compressor and the 2 kWh tank give
+  d <- soft_two_store_data()
+  d$static <- 0.5
+  d$heat_demand_dhw[d$heat_demand_dhw > 1] <- 7
+  d$cop_dhw <- 1.5
+  base <- soft_run(d)
+  run <- soft_run(d, ramp = 0.002)
+  expect_length(run$soft, 1)
+  expect_gt(run$cap, 1)
+  expect_lte(run$unmet, run$cap + 0.02)
+  expect_equal(run$unmet, base$unmet, tolerance = 0.02)
+  expect_equal(sum(run$P), sum(base$P), tolerance = 0.01)
+})

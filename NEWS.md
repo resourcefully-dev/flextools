@@ -1,3 +1,40 @@
+# flextools 1.28.0
+
+Two optional linear terms for ties the solvers broke arbitrarily at 15-minute
+steps. Both default to off, so existing results do not change, and both keep
+the problems on HiGHS.
+
+* New: `add_battery_optimization(capacity_miss = "peak")` for the `"cost"`
+  objective. A miss of `import_capacity` or `export_capacity` the battery
+  cannot avoid costs the same penalty per kW and slot wherever it falls, so
+  with flat prices the battery could sit idle at the window's highest step
+  and discharge at lower ones. With `"peak"`, one variable per direction
+  bounds every slot's slack and costs a tenth of that penalty per kW: the
+  battery removes the same kWh above the capacity, takes them off the highest
+  steps first, and only then minimises the cost. It applies on the MILP, the
+  LP (`cycle_cost > 0`) and the QP (`lambda > 0`). On a year at 15 minutes
+  with a 400 kW limit and flat evening prices, the worst step above the
+  limit went from 258 to 206 kW and the mean daily worst from 61 to 28 kW,
+  with the same kWh above the limit and the same solve time, for about 42 %
+  more slots over the limit. `"volume"` (default) is the behaviour so far.
+  The other objectives concentrate the miss on as few slots as possible
+  instead, and stop with an error on `"peak"`.
+* New: `add_tank_optimization(ramp = 0)`, an L1 penalty
+  `ramp * sum |P[t] - P[t-1]|` on the compressor's power, in EUR/kWh, for
+  `opt_objective = "cost"`. Under hourly prices at 15-minute steps the cost
+  LP has many optima of the same cost and HiGHS returned uneven ones: the
+  heat pump at full power for part of the hour and off for the rest, or
+  alternating. Auxiliary variables `d[t] >= |P[t] - P[t-1]|` keep it an LP.
+  At `ramp = 0.002`, a year of a 3 kW heat pump had 11 % of its hours uneven
+  instead of 33 % and no reversals, for 0.06 % more electricity cost and 1.3
+  times the solve time. `lambda` and its QP are unchanged; with both, both
+  apply.
+* New: `add_tank_optimization(capacity_miss = "peak")`: the same peak term on
+  the slack of a window solved with soft grid capacities, on every
+  objective.
+* The heat price of a tank window adds the L1 penalty's largest derivative,
+  `2 * ramp`, so the backup, the slack and the comfort floor keep their rank.
+
 # flextools 1.27.0
 
 Every tank window had to end with the tank at least at `SOCini`, which for

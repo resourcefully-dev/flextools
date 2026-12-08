@@ -1702,3 +1702,122 @@ test_that("a full tank is drawn during a breach, and no window refills it", {
   expect_equal(attr(breach_tank_run(d), "unmet_heat_kw"), rep(0, 288))
   expect_equal(tank_balance_gap(P, d, init = 20, resolution = 15), 0, tolerance = 1e-9)
 })
+
+
+# ramp ------------------------------------------------------------------------
+
+# Two days of 15 minutes under hourly prices: within each hour every slot
+# costs the same, so the LP is free to split the hour's heat between full
+# power and off. A 10 kWh tank behind a 3 kW heat pump at COP 3.
+ramp_data <- function() {
+  n <- 96 * 2
+  h <- (seq_len(n) - 1) %/% 4
+  tibble(
+    datetime = as.POSIXct("2025-01-16", tz = "UTC") + 900 * (seq_len(n) - 1),
+    production = 0,
+    static = 0,
+    heat_demand = 2 + 1.5 * cos(2 * pi * (h %% 24) / 24),
+    cop = 3,
+    flexible = 1,
+    price_imported = round(
+      0.29 + 0.04 * sin(2 * pi * (h %% 24 - 7) / 24) + 0.01 * sin(2.7 * h),
+      3
+    ),
+    price_exported = 0
+  )
+}
+ramp_hours <- function() (seq_len(96 * 2) - 1) %/% 4
+# Hours whose four slots are not at one power (beyond the rounding)
+uneven_hours <- function(P) {
+  sum(tapply(P, ramp_hours(), function(x) max(x) - min(x)) > 0.05)
+}
+
+test_that("ramp smooths the heat pump within flat-price hours", {
+  d <- ramp_data()
+  run <- function(...) {
+    add_tank_optimization(d, "cost", Tcap = 10, Pc = 3, loss = 1, ...)
+  }
+  P0 <- run()
+  P <- run(ramp = 0.002)
+  # The LP splits hours between full power and off; the ramp evens them
+  expect_gte(uneven_hours(P0), 8)
+  expect_lte(uneven_hours(P), uneven_hours(P0) / 2)
+  expect_lt(sum(abs(diff(P))), 0.75 * sum(abs(diff(P0))))
+  # The same heat, nothing unmet, within the band, at almost the same cost
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, nrow(d)))
+  level <- tank_path(as.numeric(P), d, init = 10, loss = 1, resolution = 15)
+  expect_gte(min(level), -0.01)
+  expect_lte(max(level), 10 + 0.01)
+  cost <- function(P) sum(P * d$price_imported) / 4
+  expect_lt(cost(P) / cost(P0) - 1, 0.002)
+  expect_gte(cost(P), cost(P0) - 1e-9)
+  # 0 is the LP as it was
+  expect_identical(run(ramp = 0), P0)
+})
+
+test_that("ramp also smooths a cost run with lambda, on OSQP", {
+  d <- ramp_data()
+  run <- function(...) {
+    add_tank_optimization(
+      d, "cost", Tcap = 10, Pc = 3, loss = 1, lambda = 1e-4, ...
+    )
+  }
+  P0 <- run()
+  P <- run(ramp = 0.002)
+  expect_lt(sum(abs(diff(P))), sum(abs(diff(P0))))
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, nrow(d)))
+})
+
+test_that("ramp is checked and applies to the cost objective only", {
+  d <- ramp_data()
+  expect_error(
+    add_tank_optimization(d, "cost", Tcap = 10, Pc = 3, ramp = -1),
+    "ramp"
+  )
+  expect_error(
+    add_tank_optimization(d, "cost", Tcap = 10, Pc = 3, ramp = NA_real_),
+    "ramp"
+  )
+  for (objective in list("grid", 0.5)) {
+    expect_error(
+      add_tank_optimization(d, objective, Tcap = 10, Pc = 3, ramp = 0.002),
+      "applies to `opt_objective = \"cost\"` only"
+    )
+  }
+})
+
+
+# capacity_miss ---------------------------------------------------------------
+
+test_that("capacity_miss = \"peak\" spreads the tank's import miss evenly", {
+  # Hourly: 10 kW of static load from 16:00 to 20:00 against a 10.5 kW
+  # capacity, with 6 kW of heat from 17:00 to 19:00 that a 3 kWh tank cannot
+  # hold. The heat pump has to miss the capacity, by the same kWh either way.
+  heat_demand <- rep(1, 24)
+  heat_demand[18:20] <- 6
+  d <- tank_data(heat_demand = heat_demand, flexible = 3)
+  d$price_imported <- 0.2
+  d$static[17:21] <- 10
+  d$import_capacity <- 10.5
+  run <- function(capacity_miss) {
+    suppressMessages(add_tank_optimization(
+      d, "cost", Tcap = 3, Pc = 3, capacity_miss = capacity_miss
+    ))
+  }
+  over <- function(P) pmax(d$static + as.numeric(P) - d$import_capacity, 0)
+  P_volume <- run("volume")
+  P_peak <- run("peak")
+  expect_equal(sum(over(P_peak)), sum(over(P_volume)), tolerance = 0.02)
+  # The 3.5 kWh missed over the three hours of the peak: 1.17 kW in each
+  expect_equal(max(over(P_peak)), 3.5 / 3, tolerance = 0.02)
+  expect_lt(max(over(P_peak)), max(over(P_volume)))
+  expect_equal(attr(P_peak, "unmet_heat_kw"), rep(0, 24))
+
+  # Without a missed capacity, "peak" changes nothing
+  d$import_capacity <- 20
+  expect_identical(run("peak"), run("volume"))
+  expect_error(
+    add_tank_optimization(d, "cost", Tcap = 3, Pc = 3, capacity_miss = "short"),
+    "capacity_miss"
+  )
+})

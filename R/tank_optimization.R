@@ -399,8 +399,9 @@ tank_round_house <- function(target, heat_demand, init, kh, dt, Hcap) {
 #' compressor heat is worth more than it. For `"cost"` the marginal value is
 #' the highest absolute import or (clipped) export price; for `"grid"` the
 #' derivative of the squared net flow at its largest, `2 * (max|L - G| + Pc +
-#' Pb)`; a weight `w` mixes both as the objective does, and a ramping penalty
-#' adds its largest derivative `4 * lambda * Pc`.
+#' Pb)`; a weight `w` mixes both as the objective does, a ramping penalty
+#' adds its largest derivative `4 * lambda * Pc`, and the L1 ramp penalty its
+#' own, `2 * ramp`.
 #'
 #' @inheritParams tank_solve_window
 #' @param price numeric, highest absolute electricity price of the window
@@ -409,7 +410,8 @@ tank_round_house <- function(target, heat_demand, init, kh, dt, Hcap) {
 #' @return positive number, in the objective's units per kW of heat and slot
 #' @keywords internal
 #'
-tank_heat_price <- function(L, G, cop, Pc, Pb, objective, lambda, price, scale) {
+tank_heat_price <- function(L, G, cop, Pc, Pb, objective, lambda, price, scale,
+                            ramp = 0) {
   flow <- 2 * (max(abs(L - G)) + Pc + Pb)
   value <- if (identical(objective, "grid")) {
     flow
@@ -418,7 +420,7 @@ tank_heat_price <- function(L, G, cop, Pc, Pb, objective, lambda, price, scale) 
   } else {
     objective * scale * flow + (1 - objective) * price
   }
-  value <- value + 4 * lambda * Pc
+  value <- value + 4 * lambda * Pc + 2 * ramp
   if (!is.finite(value) || value <= 0) {
     value <- 1
   }
@@ -554,6 +556,13 @@ tank_failure <- function(status) {
 #' @param objective `"grid"`, `"cost"` or a number strictly between 0 and 1
 #' @param lambda numeric, ramping penalty weight on the stores' summed
 #'   compressor power
+#' @param ramp numeric, L1 ramp penalty on the stores' summed compressor
+#'   power: `ramp * sum(|P_t - P_{t-1}|)` over the window, in the objective's
+#'   price unit (EUR/kWh for `"cost"`), through one variable and two rows per
+#'   slot, so a `"cost"` window without `lambda` stays an LP
+#' @param capacity_miss `"volume"` or `"peak"`: with `"peak"` the highest
+#'   slack of the window is priced on top of the slack's volume (see
+#'   [optimization_peak_rows()])
 #' @param Pb numeric, backup heater cap (kW); 0 means no backup heater
 #' @param Pg numeric, gas backup cap (kW thermal); 0 means no gas backup. Its
 #'   heat enters the tank's balance only: not the net flow, nor the capacities.
@@ -611,6 +620,8 @@ tank_solve_window <- function(
   dt,
   objective,
   lambda = 0,
+  ramp = 0,
+  capacity_miss = "volume",
   Pb = 0,
   Pg = 0,
   soft = FALSE,
@@ -841,6 +852,24 @@ tank_solve_window <- function(
     idx_I <- take(n)
     idx_E <- take(n)
   }
+  # Last, the L1 ramp penalty's `d_t >= |sum P_t - sum P_{t-1}|` for t = 2..n,
+  # and with `capacity_miss = "peak"` the peak term's `z`, one per capacity
+  # with slack (see optimization_peak_rows()). Without them the problem is
+  # the one solved before they existed.
+  n_ramp <- if (ramp > 0 && n > 1) n - 1 else 0
+  idx_d <- take(n_ramp)
+  peak <- if (identical(capacity_miss, "peak") && soft_caps) {
+    optimization_peak_rows(
+      list(idx_si, idx_se),
+      list(slack_import_max, slack_export_max),
+      nv
+    )
+  } else {
+    list(n = 0L, ub = numeric(0), A = NULL)
+  }
+  idx_z <- take(peak$n)
+  extra_lower <- rep(0, n_ramp + peak$n)
+  extra_upper <- c(rep(Inf, n_ramp), peak$ub)
   all_P <- unlist(idx_P)
   all_B <- unlist(idx_B)
   all_U <- unlist(idx_U)
@@ -955,8 +984,13 @@ tank_solve_window <- function(
       dims = c(n, nv)
     )
     A <- rbind(A, A_bal)
-    lower <- c(lower, rep(0, n), rep(0, n))
-    upper <- c(upper, pmax(L - G + ub_total, 0), pmax(G - L - lb_total, 0))
+    lower <- c(lower, rep(0, n), rep(0, n), extra_lower)
+    upper <- c(
+      upper,
+      pmax(L - G + ub_total, 0),
+      pmax(G - L - lb_total, 0),
+      extra_upper
+    )
     lower <- c(lower, rhs_dyn, L - G)
     upper <- c(upper, rhs_dyn, L - G)
 
@@ -971,8 +1005,8 @@ tank_solve_window <- function(
       )
     }
   } else {
-    lower <- c(lower, rhs_dyn)
-    upper <- c(upper, rhs_dyn)
+    lower <- c(lower, extra_lower, rhs_dyn)
+    upper <- c(upper, extra_upper, rhs_dyn)
   }
 
   if (soft_caps) {
@@ -1044,6 +1078,35 @@ tank_solve_window <- function(
     upper <- c(upper, U_cap)
   }
 
+  if (n_ramp > 0) {
+    # d_t - (sum P_t - sum P_{t-1}) >= 0 and d_t + (sum P_t - sum P_{t-1}) >= 0
+    t <- seq_len(n_ramp) + 1
+    r <- seq_len(n_ramp)
+    ramp_i <- c(r, n_ramp + r)
+    ramp_j <- c(idx_d, idx_d)
+    ramp_x <- rep(1, 2 * n_ramp)
+    for (s in seq_len(m)) {
+      ramp_i <- c(ramp_i, r, r, n_ramp + r, n_ramp + r)
+      ramp_j <- c(ramp_j, idx_P[[s]][t], idx_P[[s]][t - 1], idx_P[[s]][t], idx_P[[s]][t - 1])
+      ramp_x <- c(ramp_x, rep(-1, n_ramp), rep(1, n_ramp), rep(1, n_ramp), rep(-1, n_ramp))
+    }
+    A_ramp <- Matrix::sparseMatrix(
+      i = ramp_i,
+      j = ramp_j,
+      x = ramp_x,
+      dims = c(2 * n_ramp, nv)
+    )
+    A <- rbind(A, A_ramp)
+    lower <- c(lower, rep(0, 2 * n_ramp))
+    upper <- c(upper, rep(Inf, 2 * n_ramp))
+  }
+  if (peak$n > 0) {
+    # s_t - z <= 0 for every slot that may miss the capacity
+    A <- rbind(A, peak$A)
+    lower <- c(lower, rep(-Inf, nrow(peak$A)))
+    upper <- c(upper, rep(0, nrow(peak$A)))
+  }
+
   if (least_lp) {
     # The least unmet heat with a house, or with stores sharing the
     # compressor: the greedy schedule of `tank_min_unmet()` has a second store
@@ -1096,7 +1159,8 @@ tank_solve_window <- function(
       objective,
       lambda,
       price = if (with_flows) max(abs(c(PI, PE_clipped))) else 0,
-      scale = scale
+      scale = scale,
+      ramp = ramp
     )
   }
   c_B <- if (any(with_backup)) 2 * heat_price else 0
@@ -1104,6 +1168,7 @@ tank_solve_window <- function(
   c_U <- 0
   c_D <- if (soft) 20 * heat_price / dt * level_unit else rep(0, m)
   c_S <- if (soft_caps) 10 * heat_price else 0
+  c_z <- optimization_peak_weight() * c_S
 
   lambdaMat <- if (lambda > 0) get_lambda_matrix(n) else NULL
 
@@ -1119,6 +1184,8 @@ tank_solve_window <- function(
     lin[c(idx_si, idx_se)] <- c_S
     lin[idx_I] <- PI
     lin[idx_E] <- -PE_clipped
+    lin[idx_d] <- ramp
+    lin[idx_z] <- c_z
     result <- highs::highs_solve(
       Q = NULL,
       L = lin,
@@ -1183,6 +1250,8 @@ tank_solve_window <- function(
     q[unlist(idx_H)] <- c_H
     q[all_U] <- c_U
     q[c(idx_si, idx_se)] <- c_S
+    q[idx_d] <- ramp
+    q[idx_z] <- c_z
 
     # Every power in units of its store's `power_unit`: its column, its bound
     # and the rows in kW (the balance, the capacities, the shared compressor
@@ -1192,14 +1261,15 @@ tank_solve_window <- function(
     for (s in seq_len(m)) {
       col_unit[c(idx_P[[s]], idx_B[[s]], idx_H[[s]], idx_F[[s]], idx_U[[s]])] <- power_unit[s]
     }
-    col_unit[c(idx_si, idx_se, idx_I, idx_E)] <- row_power_unit
+    col_unit[c(idx_si, idx_se, idx_I, idx_E, idx_d, idx_z)] <- row_power_unit
     row_unit <- c(
       col_unit,
       unlist(lapply(seq_len(m), function(s) rep(1, if (with_house[s]) 2 * n else n))),
       if (with_flows) rep(row_power_unit, n),
       if (soft_caps) rep(row_power_unit, 2 * n) else if (load_row) rep(row_power_unit, n),
       if (m > 1) rep(row_power_unit, n),
-      if (soft) c(rep(1, m * n), row_power_unit)
+      if (soft) c(rep(1, m * n), row_power_unit),
+      rep(row_power_unit, 2 * n_ramp + if (peak$n > 0) nrow(peak$A) else 0)
     )
     A <- Matrix::Diagonal(x = 1 / row_unit) %*% A %*% Matrix::Diagonal(x = col_unit)
     lower <- lower / row_unit
@@ -1590,7 +1660,9 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' - a weight `w`: `w` times the grid value (scaled as the grid term of the
 #'   objective is) plus `1 - w` times the cost value;
 #' - with `lambda > 0`, plus the largest derivative of the ramping penalty,
-#'   `4 * lambda * Pc`.
+#'   `4 * lambda * Pc`;
+#' - with `ramp > 0`, plus the largest derivative of the L1 ramp penalty,
+#'   `2 * ramp`.
 #'
 #' The backup heater pays `2 * h` per kW on top of its electricity, so it only
 #' runs for heat the compressor cannot deliver (it never absorbs a PV surplus
@@ -1629,6 +1701,10 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' before it lets the tank cool below its floor. The gas backup is not bound
 #' by the capacities at all. The heat pump off with the tank cooling always
 #' fits these bounds, so **every window has a schedule**.
+#' With `capacity_miss = "peak"` the window's highest miss of each capacity
+#' costs `0.1 * 10 * h` per kW on top, so the heat pump spreads the same kWh
+#' above the capacity evenly over the slots that miss it rather than in a few
+#' of them (see [add_battery_optimization()]'s `capacity_miss`).
 #' A capacity left missed is reported with a message; compare the net flow
 #' `static + P + attr(, "backup_kw") - production` with the capacities to find
 #' where.
@@ -1714,6 +1790,26 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' @param stores character vector, the names of the stores behind the one
 #'   compressor (see *Stores behind one compressor*). `NULL` (default) is one
 #'   tank, with the unsuffixed columns and one value per argument.
+#' @param ramp numeric, L1 ramp penalty on the compressor's power, in EUR/kWh
+#'   (at least 0, default 0), for `opt_objective = "cost"` only. The objective adds
+#'   `ramp * sum_t |P[t] - P[t-1]| * dt` (with `stores`, on `sum_s P_s`): a
+#'   change of 1 kW between two slots costs as much as 1 kW over one slot at
+#'   `ramp` EUR/kWh. Under prices that are flat within the hour, a 15-minute
+#'   cost run is an LP with many optima of the same cost, and HiGHS picks one
+#'   that runs the heat pump at full power for part of the hour and off for
+#'   the rest, or alternates between them; a small `ramp` breaks that tie
+#'   towards one power per hour. 0.002 EUR/kWh flattens nearly every hour of a
+#'   year of a 3 kW heat pump for under 0.1 % of its electricity cost, at
+#'   about 1.3 times the LP's solve time; much higher values start to trade
+#'   real price differences for smoothness. Unlike `lambda`, it keeps the
+#'   problem an LP on HiGHS, adding one variable and two rows per slot. 0 is
+#'   the LP without it. With `lambda > 0` both apply, on OSQP.
+#' @param capacity_miss character, `"volume"` (default) or `"peak"`: how a
+#'   window that cannot hold the grid capacities spreads the miss (see
+#'   *Soft grid capacities*). `"volume"` prices every kW and slot above a
+#'   capacity alike, the results of flextools 1.27.0; `"peak"` also prices
+#'   the window's highest miss, so the same kWh above the capacity are spread
+#'   evenly. Only read in such windows, on every objective.
 #'
 #' @return numeric vector, the compressor's electric power (kW), one value per
 #'   `opt_data` row, rounded to 2 decimals: the optimised power in optimised
@@ -1812,7 +1908,9 @@ add_tank_optimization <- function(
   Hloss = NULL,
   house_horizon_hours = 24,
   on_failure = c("flexible", "error"),
-  stores = NULL
+  stores = NULL,
+  ramp = 0,
+  capacity_miss = c("volume", "peak")
 ) {
   if (is.null(opt_data)) {
     stop("Error: `opt_data` parameter is empty.", call. = FALSE)
@@ -2009,6 +2107,14 @@ add_tank_optimization <- function(
     }
   }
   tank_check_number(lambda, "lambda", 0)
+  tank_check_number(ramp, "ramp", 0)
+  if (ramp > 0 && !identical(opt_objective, "cost")) {
+    stop(
+      "Error: `ramp` is a price (EUR/kWh) and applies to `opt_objective = \"cost\"` only; use `lambda` for the other objectives.",
+      call. = FALSE
+    )
+  }
+  capacity_miss <- optimization_check_capacity_miss(capacity_miss)
   tank_check_number(house_horizon_hours, "house_horizon_hours", 0, min_open = TRUE)
   if (is.null(Hcap) != is.null(Hloss)) {
     stop(
@@ -2231,6 +2337,8 @@ add_tank_optimization <- function(
       dt = dt,
       objective = opt_objective,
       lambda = lambda,
+      ramp = ramp,
+      capacity_miss = capacity_miss,
       Pb = Pb,
       Pg = Pg
     )

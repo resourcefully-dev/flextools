@@ -21,6 +21,8 @@ tank_solve_window(
   dt,
   objective,
   lambda = 0,
+  ramp = 0,
+  capacity_miss = "volume",
   Pb = 0,
   Pg = 0,
   soft = FALSE,
@@ -66,6 +68,15 @@ nothing: its heat in equals its heat out in every slot.}
 
 \item{lambda}{numeric, ramping penalty weight on the stores' summed
 compressor power}
+
+\item{ramp}{numeric, L1 ramp penalty on the stores' summed compressor
+power: \verb{ramp * sum(|P_t - P_\{t-1\}|)} over the window, in the objective's
+price unit (EUR/kWh for \code{"cost"}), through one variable and two rows per
+slot, so a \code{"cost"} window without \code{lambda} stays an LP}
+
+\item{capacity_miss}{\code{"volume"} or \code{"peak"}: with \code{"peak"} the highest
+slack of the window is priced on top of the slack's volume (see
+\code{\link[=optimization_peak_rows]{optimization_peak_rows()}})}
 
 \item{Pb}{numeric, backup heater cap (kW); 0 means no backup heater}
 

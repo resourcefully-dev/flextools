@@ -1051,3 +1051,120 @@ test_that("a cost window without a solution is a warning naming it", {
   expect_match(warnings[2], "2025-01-02")
   expect_equal(B, rep(0, 96 * 3))
 })
+
+
+# capacity_miss ----------------------------------------------------------------
+
+# One day of 15 minutes at a flat price: a 70 kW base with an evening bump
+# peaking at 120 kW at 19:00, against a 100 kW import capacity. The site is
+# 36.2 kWh over the capacity; a full 15 kWh battery can take 15 of them.
+peak_miss_data <- function() {
+  dttm <- seq(
+    as.POSIXct("2025-01-16 00:00", tz = "UTC"),
+    by = "15 min",
+    length.out = 96
+  )
+  h <- (seq_along(dttm) - 1) / 4
+  tibble::tibble(
+    datetime = dttm,
+    static = round(70 + 50 * exp(-((h - 19)^2) / 4), 2),
+    production = 0,
+    import_capacity = 100,
+    export_capacity = Inf,
+    price_imported = 0.15,
+    price_exported = 0
+  )
+}
+
+# The level every slot is cut to when `energy` kWh are taken off the highest
+# slots of `over` (kW), water-filling from the top
+water_level <- function(over, energy, dt = 0.25) {
+  uniroot(
+    function(z) sum(pmax(over - z, 0)) * dt - energy,
+    c(0, max(over))
+  )$root
+}
+
+test_that("capacity_miss = \"peak\" shaves the highest step first on cost", {
+  opt_data <- peak_miss_data()
+  over0 <- pmax(opt_data$static - 100, 0)
+  level <- water_level(over0, 15)
+  # MILP (cycle_cost = 0), LP (cycle_cost > 0) and OSQP (lambda > 0)
+  cases <- list(
+    list(cycle_cost = 0, lambda = 0),
+    list(cycle_cost = 50, lambda = 0),
+    list(cycle_cost = 0, lambda = 0.01)
+  )
+  for (case in cases) {
+    run <- function(capacity_miss) {
+      suppressMessages(add_battery_optimization(
+        opt_data,
+        opt_objective = "cost",
+        Bcap = 15, Bc = 20, Bd = 20, SOCini = 100,
+        cycle_cost = case$cycle_cost,
+        lambda = case$lambda,
+        capacity_miss = capacity_miss
+      ))
+    }
+    over_volume <- pmax(opt_data$static + run("volume") - 100, 0)
+    over_peak <- pmax(opt_data$static + run("peak") - 100, 0)
+    # The same kWh above the capacity: the battery's whole energy
+    expect_equal(sum(over_peak) / 4, sum(over0) / 4 - 15, tolerance = 1e-3)
+    expect_equal(sum(over_peak), sum(over_volume), tolerance = 1e-3)
+    # ... water-filled from the top, so the highest step is as low as it gets
+    expect_equal(max(over_peak), level, tolerance = 0.01)
+    expect_lte(max(over_peak), max(over_volume) + 1e-6)
+  }
+  # On the default MILP, "volume" leaves the battery idle at the highest step
+  # (any distribution of the miss costs the same at a flat price)
+  B_volume <- add_battery_optimization(
+    opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, SOCini = 100
+  )
+  expect_gt(max(pmax(opt_data$static + B_volume - 100, 0)), level + 5)
+})
+
+test_that("capacity_miss = \"peak\" changes nothing without a missed capacity", {
+  opt_data <- peak_miss_data()
+  opt_data$import_capacity <- 130
+  for (cycle_cost in c(0, 50)) {
+    B_volume <- add_battery_optimization(
+      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, SOCini = 100,
+      cycle_cost = cycle_cost
+    )
+    B_peak <- add_battery_optimization(
+      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, SOCini = 100,
+      cycle_cost = cycle_cost, capacity_miss = "peak"
+    )
+    expect_identical(B_peak, B_volume)
+  }
+})
+
+test_that("capacity_miss is checked and applies to the cost objective only", {
+  opt_data <- peak_miss_data()
+  expect_error(
+    add_battery_optimization(
+      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, capacity_miss = "short"
+    ),
+    "capacity_miss"
+  )
+  expect_error(
+    add_battery_optimization(
+      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20,
+      capacity_miss = c("peak", "volume")
+    ),
+    "capacity_miss"
+  )
+  for (objective in list("grid", "capacity", 0.5)) {
+    expect_error(
+      add_battery_optimization(
+        opt_data, objective, Bcap = 15, Bc = 20, Bd = 20,
+        capacity_miss = "peak"
+      ),
+      "applies to `opt_objective = \"cost\"` only"
+    )
+  }
+  # A weight of 0 is the cost objective
+  expect_no_error(suppressMessages(add_battery_optimization(
+    opt_data, 0, Bcap = 15, Bc = 20, Bd = 20, capacity_miss = "peak"
+  )))
+})

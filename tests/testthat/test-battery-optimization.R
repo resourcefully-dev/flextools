@@ -1123,6 +1123,26 @@ test_that("capacity_miss = \"peak\" shaves the highest step first on cost", {
   expect_gt(max(pmax(opt_data$static + B_volume - 100, 0)), level + 5)
 })
 
+test_that("capacity_miss = \"peak\" levels an export miss the same way", {
+  # The bump as PV above a 0 kW export capacity, into an empty 15 kWh battery
+  opt_data <- peak_miss_data()
+  surplus <- pmax(opt_data$static - 100, 0)
+  opt_data$production <- surplus
+  opt_data$static <- 0
+  opt_data$import_capacity <- Inf
+  opt_data$export_capacity <- 0
+  level <- water_level(surplus, 15)
+  for (cycle_cost in c(0, 50)) {
+    B <- suppressMessages(add_battery_optimization(
+      opt_data, "cost", Bcap = 15, Bc = 20, Bd = 20, SOCini = 0,
+      cycle_cost = cycle_cost, capacity_miss = "peak"
+    ))
+    exported_over <- pmax(opt_data$production - B, 0)
+    expect_equal(max(exported_over), level, tolerance = 0.01)
+    expect_equal(sum(exported_over) / 4, sum(surplus) / 4 - 15, tolerance = 1e-3)
+  }
+})
+
 test_that("capacity_miss = \"peak\" changes nothing without a missed capacity", {
   opt_data <- peak_miss_data()
   opt_data$import_capacity <- 130

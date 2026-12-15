@@ -1,3 +1,27 @@
+# flextools (development version)
+
+* New: `add_tank_optimization(gas_price = NULL)`, the price of a gas
+  backup's heat in EUR per kWh of heat (the gas per kWh, its efficiency and
+  taxes included, worked out by the caller). Until now the gas backup (`Pg`)
+  paid the backup heater's penalty, `2 * h`, and so was a last resort: it
+  never ran where the compressor could heat, however expensive the
+  electricity. With `gas_price`, `"cost"` prices each kWh of gas heat at
+  `gas_price` and weighs it against the compressor's heat at the import
+  price over the COP, slot by slot and across the tank's storage: a hybrid
+  heat pump burns gas in the hours where that is cheaper, and still heats the
+  tank ahead on cheap electricity where that beats gas later. A weight
+  `0 <= w < 1` adds `(1 - w) * gas_price` per kWh of gas heat to the cost
+  part, as it does the import price. `opt_objective = "grid"` stops with an
+  error on `gas_price`, as on `ramp`, and a weight of 1 runs without it; so
+  does a tank without `Pg > 0`. `NULL` (default) gives the results so far.
+* The heat price `h` of a tank window with a priced gas backup adds that
+  price times the window's highest COP (at least 1), the gas a kW of
+  compressor load can save. The penalties derived from `h` (the grid
+  capacities' slack at `10 * h`, the depth below the comfort floor at
+  `20 * h / dt`, and the `"peak"` term) stay above the gas, so however high
+  `gas_price` is, the tank misses no capacity and cools below no floor that
+  the gas backup could hold.
+
 # flextools 1.28.1
 
 * Fix: in `add_tank_optimization()`, the soft pass of a window with two or

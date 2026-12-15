@@ -401,17 +401,22 @@ tank_round_house <- function(target, heat_demand, init, kh, dt, Hcap) {
 #' derivative of the squared net flow at its largest, `2 * (max|L - G| + Pc +
 #' Pb)`; a weight `w` mixes both as the objective does, a ramping penalty
 #' adds its largest derivative `4 * lambda * Pc`, and the L1 ramp penalty its
-#' own, `2 * ramp`.
+#' own, `2 * ramp`. A priced gas backup adds its price times the highest COP
+#' (at least 1), the gas that a kW of compressor load can save: the heat
+#' price then stays above the gas whatever its price, and so do the slack
+#' and the comfort floor priced from it.
 #'
 #' @inheritParams tank_solve_window
 #' @param price numeric, highest absolute electricity price of the window
 #' @param scale numeric, the weighted objective's price scale
+#' @param gas numeric, the gas backup's price per kW of heat and slot in the
+#'   objective, 0 where the gas is not priced
 #'
 #' @return positive number, in the objective's units per kW of heat and slot
 #' @keywords internal
 #'
 tank_heat_price <- function(L, G, cop, Pc, Pb, objective, lambda, price, scale,
-                            ramp = 0) {
+                            ramp = 0, gas = 0) {
   flow <- 2 * (max(abs(L - G)) + Pc + Pb)
   value <- if (identical(objective, "grid")) {
     flow
@@ -425,7 +430,11 @@ tank_heat_price <- function(L, G, cop, Pc, Pb, objective, lambda, price, scale,
     value <- 1
   }
   cop_min <- if (any(cop > 0)) min(cop[cop > 0]) else 1
-  value / min(1, cop_min)
+  h <- value / min(1, cop_min)
+  if (gas > 0) {
+    h <- h + gas * max(1, cop)
+  }
+  h
 }
 
 
@@ -566,6 +575,13 @@ tank_failure <- function(status) {
 #' @param Pb numeric, backup heater cap (kW); 0 means no backup heater
 #' @param Pg numeric, gas backup cap (kW thermal); 0 means no gas backup. Its
 #'   heat enters the tank's balance only: not the net flow, nor the capacities.
+#' @param gas_price numeric, price of the gas backup's heat (EUR per kWh of
+#'   heat), or `NULL` (default) for no price. Read only with a gas backup
+#'   and with an objective that has a cost part (`"cost"` or a weight),
+#'   which then weighs it against the electricity: `gas_price` per kW of
+#'   heat and slot for `"cost"`, `(1 - w) * gas_price` for a weight `w`, as
+#'   the import price is. `NULL`, and `"grid"`, keep the gas backup's
+#'   penalty of `2 * h` (see [add_tank_optimization()]).
 #' @param soft logical, whether the comfort floor is soft: the level may go
 #'   down to the inlet temperature, below the floor at a price
 #' @param slack_import_max,slack_export_max numeric vectors, how far each slot
@@ -627,6 +643,7 @@ tank_solve_window <- function(
   minimize_grid_congestion = "volume",
   Pb = 0,
   Pg = 0,
+  gas_price = NULL,
   soft = FALSE,
   slack_import_max = 0,
   slack_export_max = 0,
@@ -1156,6 +1173,22 @@ tank_solve_window <- function(
   # priced. The demand the tank cannot serve at the inlet temperature (`U`)
   # is capped at the least any schedule leaves instead of priced. The heat
   # price takes every store's COP and backup heater.
+  #
+  # With `gas_price`, and an objective with a cost part, the gas is priced
+  # instead: its heat costs `gas_price` per kW and slot under "cost", and
+  # `(1 - w) * gas_price` under a weight `w`, the weight of the import price.
+  # The solver then weighs it against the compressor's heat at `PI / cop`,
+  # slot by slot and across the tank's storage, so the gas backup may run
+  # where the compressor has room. The heat price adds the gas's price times
+  # the highest COP, the gas a kW of compressor load can save: missing a
+  # capacity, which may only buy compressor heat, and cooling below the
+  # floor stay dearer than the gas, however high its price.
+  gas_priced <- any(with_gas) && !is.null(gas_price) && with_flows
+  gas_cost <- if (gas_priced) {
+    (1 - if (identical(objective, "cost")) 0 else objective) * gas_price
+  } else {
+    0
+  }
   if (any(with_backup) || any(with_gas) || soft || soft_caps) {
     heat_price <- tank_heat_price(
       L,
@@ -1167,11 +1200,12 @@ tank_solve_window <- function(
       lambda,
       price = if (with_flows) max(abs(c(PI, PE_clipped))) else 0,
       scale = scale,
-      ramp = ramp
+      ramp = ramp,
+      gas = gas_cost
     )
   }
   c_B <- if (any(with_backup)) 2 * heat_price else 0
-  c_H <- if (any(with_gas)) 2 * heat_price else 0
+  c_H <- if (gas_priced) gas_cost else if (any(with_gas)) 2 * heat_price else 0
   c_U <- 0
   c_D <- if (soft) 20 * heat_price / dt * level_unit else rep(0, m)
   c_S <- if (soft_caps) 10 * heat_price else 0
@@ -1253,7 +1287,8 @@ tank_solve_window <- function(
       }
       q[idx_D[[s]]] <- c_D[s]
     }
-    # The gas backup is no electric load: its price only
+    # The gas backup is no electric load: its price only, which with
+    # `gas_price` already carries the cost part's weight `1 - w`
     q[unlist(idx_H)] <- c_H
     q[all_U] <- c_U
     q[c(idx_si, idx_se)] <- c_S
@@ -1678,20 +1713,40 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' - with `lambda > 0`, plus the largest derivative of the ramping penalty,
 #'   `4 * lambda * Pc`;
 #' - with `ramp > 0`, plus the largest derivative of the L1 ramp penalty,
-#'   `2 * ramp`.
+#'   `2 * ramp`;
+#' - with `gas_price` read (below), plus its price in the objective (`gas_price`
+#'   for `"cost"`, `(1 - w) * gas_price` for a weight `w`) times the highest
+#'   COP of the window, at least 1: the gas that a kW of compressor load can
+#'   save.
 #'
 #' The backup heater pays `2 * h` per kW on top of its electricity, so it only
 #' runs for heat the compressor cannot deliver (it never absorbs a PV surplus
 #' the compressor could).
 #'
-#' The gas backup pays the same `2 * h` per kW of heat, at the same rank: only
-#' for heat the compressor cannot deliver, before a missed grid capacity and
-#' before the comfort floor. Its heat is not electricity: it is not part of the
-#' net flow that any objective sees, nor of the grid capacities and their
-#' slack, and `h` does not count it. The gas it burns is not priced (its cost
-#' is not weighed against electricity), so it never runs where the compressor
-#' could heat instead within the grid capacities, however expensive the
-#' electricity.
+#' Without `gas_price`, the gas backup pays the same `2 * h` per kW of heat, at
+#' the same rank: only for heat the compressor cannot deliver, before a missed
+#' grid capacity and before the comfort floor. Its heat is not electricity: it
+#' is not part of the net flow that any objective sees, nor of the grid
+#' capacities and their slack, and `h` does not count it. The gas it burns is
+#' not priced (its cost is not weighed against electricity), so it never runs
+#' where the compressor could heat instead within the grid capacities, however
+#' expensive the electricity.
+#'
+#' With `gas_price` (EUR per kWh of the boiler's heat), an objective with a
+#' cost part prices the gas instead: under `"cost"` each kWh of gas heat costs
+#' `gas_price`, and the solver weighs it against the compressor's heat at the
+#' import price divided by the COP, slot by slot and across the tank's
+#' storage. The boiler then runs wherever its heat is the cheaper, also where
+#' the compressor has room, and the tank is heated ahead on the compressor
+#' where that costs less than gas later. Under a weight `0 <= w < 1` the gas
+#' joins the cost part of the objective as the import price does, at `(1 - w)
+#' * gas_price` per kWh of heat, next to the grid part, which still does not
+#' see it. Missing a grid capacity and cooling below the comfort floor stay
+#' dearer than the gas whatever its price, since `h` counts it (above): a
+#' priced gas backup still runs, as long as it can, before either.
+#' `opt_objective = "grid"` stops with an error on `gas_price`, as on `ramp`;
+#' `opt_objective = 1` is pure grid and runs without it, with the gas backup at
+#' `2 * h`, as without the argument.
 #'
 #' When a window has no schedule that holds the band within the grid
 #' capacities, it is solved again with a soft floor: the level may go down to
@@ -1828,6 +1883,15 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #'   results of flextools 1.27.0. `"peak"`, those kWh first and then the
 #'   window's highest congestion step, so the same kWh are spread evenly over
 #'   the congested slots. Only read in such windows, on every objective.
+#' @param gas_price numeric, the price of the gas backup's heat in EUR per kWh
+#'   of heat (at least 0), one number for the whole run and every store with
+#'   `Pg > 0`: the price of the gas the boiler burns for that kWh, its
+#'   efficiency and taxes included, in the units of `price_imported`. `NULL`
+#'   (default) leaves the gas unpriced, and the result is the one without the
+#'   argument. Only with `Pg > 0`, and only for an `opt_objective` with a cost
+#'   part: `"cost"`, or a weight below 1, under which it costs `(1 - w) *
+#'   gas_price` per kWh. A weight of 1 runs without it; `"grid"` stops with an
+#'   error. See *Compressor first, backup heater second, unmet heat last*.
 #'
 #' @return numeric vector, the compressor's electric power (kW), one value per
 #'   `opt_data` row, rounded to 2 decimals: the optimised power in optimised
@@ -1928,7 +1992,8 @@ add_tank_optimization <- function(
   on_failure = c("flexible", "error"),
   stores = NULL,
   ramp = 0,
-  minimize_grid_congestion = c("volume", "peak")
+  minimize_grid_congestion = c("volume", "peak"),
+  gas_price = NULL
 ) {
   if (is.null(opt_data)) {
     stop("Error: `opt_data` parameter is empty.", call. = FALSE)
@@ -1986,6 +2051,9 @@ add_tank_optimization <- function(
       call. = FALSE
     )
   }
+  # `gas_price` is refused under "grid" and read under a weight below 1, so
+  # the objective as given is kept
+  grid_given <- identical(opt_objective, "grid")
   if (is.numeric(opt_objective)) {
     tank_check_number(opt_objective, "opt_objective", 0, 1)
     if (opt_objective <= 0) {
@@ -2131,6 +2199,21 @@ add_tank_optimization <- function(
       "Error: `ramp` is a price (EUR/kWh) and applies to `opt_objective = \"cost\"` only; use `lambda` for the other objectives.",
       call. = FALSE
     )
+  }
+  if (!is.null(gas_price)) {
+    tank_check_number(gas_price, "gas_price", 0)
+    if (!any(Pg > 0)) {
+      stop(
+        "Error: `gas_price` prices the gas backup's heat and needs `Pg` above 0.",
+        call. = FALSE
+      )
+    }
+    if (grid_given) {
+      stop(
+        "Error: `gas_price` is a price (EUR/kWh) and applies to an `opt_objective` with a cost part (\"cost\" or a number below 1) only.",
+        call. = FALSE
+      )
+    }
   }
   minimize_grid_congestion <- optimization_check_grid_congestion(
     minimize_grid_congestion
@@ -2360,7 +2443,8 @@ add_tank_optimization <- function(
       ramp = ramp,
       minimize_grid_congestion = minimize_grid_congestion,
       Pb = Pb,
-      Pg = Pg
+      Pg = Pg,
+      gas_price = gas_price
     )
     if (any(house)) {
       window_args$Hcap <- Hcap

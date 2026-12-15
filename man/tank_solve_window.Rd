@@ -25,6 +25,7 @@ tank_solve_window(
   minimize_grid_congestion = "volume",
   Pb = 0,
   Pg = 0,
+  gas_price = NULL,
   soft = FALSE,
   slack_import_max = 0,
   slack_export_max = 0,
@@ -82,6 +83,14 @@ highest slack of the window is priced on top of the slack's volume (see
 
 \item{Pg}{numeric, gas backup cap (kW thermal); 0 means no gas backup. Its
 heat enters the tank's balance only: not the net flow, nor the capacities.}
+
+\item{gas_price}{numeric, price of the gas backup's heat (EUR per kWh of
+heat), or \code{NULL} (default) for no price. Read only with a gas backup
+and with an objective that has a cost part (\code{"cost"} or a weight),
+which then weighs it against the electricity: \code{gas_price} per kW of
+heat and slot for \code{"cost"}, \code{(1 - w) * gas_price} for a weight \code{w}, as
+the import price is. \code{NULL}, and \code{"grid"}, keep the gas backup's
+penalty of \code{2 * h} (see \code{\link[=add_tank_optimization]{add_tank_optimization()}}).}
 
 \item{soft}{logical, whether the comfort floor is soft: the level may go
 down to the inlet temperature, below the floor at a price}

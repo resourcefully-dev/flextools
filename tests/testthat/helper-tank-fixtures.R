@@ -144,3 +144,56 @@ hospital_tank_args <- list(
   loss = 0.5,
   on_failure = "error"
 )
+
+
+# Runs with a gas backup, with their results pinned in
+# `golden-tank-gas-1.28.1.rds` from flextools 1.28.1, before `gas_price`:
+# the gas backup's tests below (the peak, the COP at 0, the import capacity,
+# a PV surplus, the soft floor), on every objective and solver, a store that
+# holds nothing, and two stores behind one compressor. The two stores differ
+# (their demand, COP and size) and hold their floors, so the optimum does not
+# depend on how a solver splits a tie between them; their gas runs where the
+# hot-water store's COP is 0.
+tank_gas_cases <- function() {
+  cop0 <- tank_data(
+    cop = replace(rep(3, 24), 11:15, 0),
+    heat_demand = replace(rep(1, 24), 11:15, 3)
+  )
+  capped <- peak_data()
+  capped$import_capacity <- replace(rep(1000, 24), 18:20, 0.5)
+  capped_soft <- capped
+  capped_soft$flexible <- 1
+  surplus <- tank_data(
+    production = replace(rep(0, 24), 10:16, 2),
+    static = c(rep(0.5, 17), rep(3, 4), rep(0.5, 3)),
+    heat_demand = replace(rep(1, 24), 18:20, 6)
+  )
+  two <- peak_data()
+  two$heat_demand_dhw <- replace(rep(0.3, 24), c(8, 20), 4)
+  two$cop_dhw <- replace(rep(2.5, 24), 20, 0)
+  two$flexible_dhw <- 0.2
+  two$heat_demand_space <- two$heat_demand
+  two$cop_space <- two$cop
+  two$flexible_space <- 0.5
+  two <- dplyr::select(two, -heat_demand, -cop, -flexible)
+  list(
+    peak_grid = list(peak_data(), list("grid", Tcap = 3, Pc = 1, Pg = 3)),
+    peak_cost = list(peak_data(), list("cost", Tcap = 3, Pc = 1, Pg = 3)),
+    peak_w05 = list(peak_data(), list(0.5, Tcap = 3, Pc = 1, Pg = 3)),
+    peak_w1 = list(peak_data(), list(1, Tcap = 3, Pc = 1, Pg = 3)),
+    peak_ramp = list(peak_data(), list("cost", Tcap = 3, Pc = 1, Pg = 3, ramp = 0.002)),
+    peak_lambda = list(peak_data(), list("cost", Tcap = 3, Pc = 1, Pg = 3, lambda = 0.1)),
+    cop0_grid = list(cop0, list("grid", Tcap = 3, Pc = 3, SOCmin = 100 / 3, Pg = 3)),
+    cop0_cost = list(cop0, list("cost", Tcap = 3, Pc = 3, SOCmin = 100 / 3, Pg = 3)),
+    cop0_soft = list(cop0, list("cost", Tcap = 3, Pc = 3, SOCmin = 100 / 3, Pg = 2)),
+    capped_cost = list(capped, list("cost", Tcap = 3, Pc = 1, Pg = 5)),
+    capped_w05 = list(capped, list(0.5, Tcap = 3, Pc = 1, Pg = 5)),
+    capped_soft = list(capped_soft, list("cost", Tcap = 3, Pc = 1, Pg = 5)),
+    surplus_cost = list(surplus, list("cost", Tcap = 3, Pc = 1, Pg = 3)),
+    surplus_w05 = list(surplus, list(0.5, Tcap = 3, Pc = 1, Pg = 3)),
+    no_tank_cost = list(peak_data(), list("cost", Tcap = 0, Pc = 1, Pg = 5)),
+    stores_cost = list(two, list(
+      "cost", Tcap = c(2, 9), Pc = 1.5, Pg = c(3, NA), stores = c("dhw", "space")
+    ))
+  )
+}

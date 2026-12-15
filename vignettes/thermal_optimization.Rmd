@@ -157,10 +157,10 @@ The linear terms order the ways to cover the heat demand. They are built from th
 | `"grid"` | $2 \left(\max_t \lvert L_t - G_t \rvert + P_c + P_b\right)$, the largest derivative of the squared net power |
 | weight `w` | `w` times the grid value (scaled as the net power term) plus `1 - w` times the cost value |
 
-and with `lambda > 0` the largest derivative of the ramping penalty, $4 \lambda P_c$, is added to it, and with `ramp > 0` that of the L1 penalty, $2 \rho_r$. Then:
+and with `lambda > 0` the largest derivative of the ramping penalty, $4 \lambda P_c$, is added to it, and with `ramp > 0` that of the L1 penalty, $2 \rho_r$. With a priced gas backup (`gas_price`, see [Gas backup](#gas-backup)), its price in the objective times the highest COP of the window (at least 1) is added too: the gas that one kW of compressor load can save. Then:
 
 * **The backup heater** pays $2h$ per kW of heat on top of its electricity, which the objective already sees like the compressor's. Its heat is therefore always more expensive than the compressor's, so it only runs for the heat the compressor cannot deliver, either because the compressor is at $P_c$, or because its COP is 0. It never runs to absorb a PV surplus or a cheap hour that the compressor could absorb.
-* **The gas backup** pays the same $2h$ per kW of heat, at the same rank (see [Gas backup](#gas-backup)).
+* **The gas backup** pays the same $2h$ per kW of heat, at the same rank, unless its gas is priced with `gas_price` (see [Gas backup](#gas-backup)).
 * **Missing a grid capacity** costs $10h$ per kW (see [Soft grid capacities](#soft-grid-capacities)).
 * **Going below the comfort floor** costs $20h / \Delta t$ per kWh below it and time slot, more than any kWh of heat the compressor, the backup heater or a missed grid capacity can deliver. So the tank only cools below its floor when they cannot hold it, and is brought back above it as soon as they can.
 
@@ -169,6 +169,18 @@ and with `lambda > 0` the largest derivative of the ramping penalty, $4 \lambda 
 The gas backup, `Pg`, adds heat to the tank like the backup heater, but its heat is not electricity: gas does not flow through the grid connection. $H_t$ is therefore only in the heat balance of the tank. It is not part of the net power $L_t + P_t + B_t - G_t$ that every objective is evaluated on, nor of the grid capacities and their slack, and the heat price $h$ does not count it. The heat pump's electric load stays $P_t + B_t$ (with $B_t = 0$, since a tank has one backup at most).
 
 It pays $2h$ per kW of heat, the backup heater's price without its electricity. So it ranks like the backup heater: it only runs for the heat the compressor cannot deliver (at $P_c$, at a COP of 0, or held back by an import capacity), before a grid capacity is missed and before the tank cools below its floor, and never to absorb a PV surplus or a cheap hour. The gas itself is not priced: its cost is not weighed against electricity, and is left to the report of the results. An import capacity that holds back the compressor and the backup heater does not hold back the gas backup.
+
+### Priced gas
+
+`gas_price` prices the gas backup's heat instead, as $\pi^H$ in EUR per kWh of heat: the price of the gas the boiler burns for it, its efficiency and taxes included, on the same footing as `price_imported`. Under `"cost"` the gas backup's term becomes
+
+$$
+\ldots + \pi^H \sum_{t=1}^{T} H_t
+$$
+
+so the solver weighs each kWh of gas heat against the compressor's at $PI_t / COP_t$, slot by slot and across the storage of the tank: the boiler runs in the hours where its heat is the cheaper, also where the compressor has room, and the tank is heated ahead on cheap electricity where that costs less than gas later. Under a weight `w` below 1, the gas joins the cost part of the objective as the import price does, at $(1 - w)\,\pi^H$; the grid part still does not see it.
+
+The heat price $h$ adds $\pi^H$ (times $1 - w$ under a weight) times the highest COP of the window, so that missing a grid capacity, which can only buy compressor heat, and going below the comfort floor stay dearer than the gas whatever its price: a priced gas backup still runs, as far as it can, before either. `gas_price` needs `Pg > 0`. Under `"grid"` it stops with an error, as `ramp` does, and a weight of 1 runs without it; `NULL`, the default, is the unpriced gas backup above.
 
 ## House behind the tank
 

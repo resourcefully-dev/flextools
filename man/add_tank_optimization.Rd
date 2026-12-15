@@ -25,7 +25,8 @@ add_tank_optimization(
   on_failure = c("flexible", "error"),
   stores = NULL,
   ramp = 0,
-  minimize_grid_congestion = c("volume", "peak")
+  minimize_grid_congestion = c("volume", "peak"),
+  gas_price = NULL
 )
 }
 \arguments{
@@ -140,6 +141,15 @@ above the capacities: every kW and slot of congestion costs alike, the
 results of flextools 1.27.0. \code{"peak"}, those kWh first and then the
 window's highest congestion step, so the same kWh are spread evenly over
 the congested slots. Only read in such windows, on every objective.}
+
+\item{gas_price}{numeric, the price of the gas backup's heat in EUR per kWh
+of heat (at least 0), one number for the whole run and every store with
+\code{Pg > 0}: the price of the gas the boiler burns for that kWh, its
+efficiency and taxes included, in the units of \code{price_imported}. \code{NULL}
+(default) leaves the gas unpriced, and the result is the one without the
+argument. Only with \code{Pg > 0}, and only for an \code{opt_objective} with a cost
+part: \code{"cost"}, or a weight below 1, under which it costs \code{(1 - w) * gas_price} per kWh. A weight of 1 runs without it; \code{"grid"} stops with an
+error. See \emph{Compressor first, backup heater second, unmet heat last}.}
 }
 \value{
 numeric vector, the compressor's electric power (kW), one value per
@@ -354,21 +364,37 @@ objective is) plus \code{1 - w} times the cost value;
 \item with \code{lambda > 0}, plus the largest derivative of the ramping penalty,
 \code{4 * lambda * Pc};
 \item with \code{ramp > 0}, plus the largest derivative of the L1 ramp penalty,
-\code{2 * ramp}.
+\code{2 * ramp};
+\item with \code{gas_price} read (below), plus its price in the objective (\code{gas_price}
+for \code{"cost"}, \code{(1 - w) * gas_price} for a weight \code{w}) times the highest
+COP of the window, at least 1: the gas that a kW of compressor load can
+save.
 }
 
 The backup heater pays \code{2 * h} per kW on top of its electricity, so it only
 runs for heat the compressor cannot deliver (it never absorbs a PV surplus
 the compressor could).
 
-The gas backup pays the same \code{2 * h} per kW of heat, at the same rank: only
-for heat the compressor cannot deliver, before a missed grid capacity and
-before the comfort floor. Its heat is not electricity: it is not part of the
-net flow that any objective sees, nor of the grid capacities and their
-slack, and \code{h} does not count it. The gas it burns is not priced (its cost
-is not weighed against electricity), so it never runs where the compressor
-could heat instead within the grid capacities, however expensive the
-electricity.
+Without \code{gas_price}, the gas backup pays the same \code{2 * h} per kW of heat, at
+the same rank: only for heat the compressor cannot deliver, before a missed
+grid capacity and before the comfort floor. Its heat is not electricity: it
+is not part of the net flow that any objective sees, nor of the grid
+capacities and their slack, and \code{h} does not count it. The gas it burns is
+not priced (its cost is not weighed against electricity), so it never runs
+where the compressor could heat instead within the grid capacities, however
+expensive the electricity.
+
+With \code{gas_price} (EUR per kWh of the boiler's heat), an objective with a
+cost part prices the gas instead: under \code{"cost"} each kWh of gas heat costs
+\code{gas_price}, and the solver weighs it against the compressor's heat at the
+import price divided by the COP, slot by slot and across the tank's
+storage. The boiler then runs wherever its heat is the cheaper, also where
+the compressor has room, and the tank is heated ahead on the compressor
+where that costs less than gas later. Under a weight \verb{0 <= w < 1} the gas
+joins the cost part of the objective as the import price does, at `(1 - w)
+\itemize{
+\item gas_price\verb{per kWh of heat, next to the grid part, which still does not see it. Missing a grid capacity and cooling below the comfort floor stay dearer than the gas whatever its price, since}h\verb{counts it (above): a priced gas backup still runs, as long as it can, before either.}opt_objective = "grid"\verb{stops with an error on}gas_price\verb{, as on }ramp\verb{; }opt_objective = 1\verb{is pure grid and runs without it, with the gas backup at}2 * h`, as without the argument.
+}
 
 When a window has no schedule that holds the band within the grid
 capacities, it is solved again with a soft floor: the level may go down to

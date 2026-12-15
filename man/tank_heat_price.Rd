@@ -4,7 +4,19 @@
 \alias{tank_heat_price}
 \title{Price of a kWh of heat in a window's objective}
 \usage{
-tank_heat_price(L, G, cop, Pc, Pb, objective, lambda, price, scale, ramp = 0)
+tank_heat_price(
+  L,
+  G,
+  cop,
+  Pc,
+  Pb,
+  objective,
+  lambda,
+  price,
+  scale,
+  ramp = 0,
+  gas = 0
+)
 }
 \arguments{
 \item{L}{numeric vector, static load (kW)}
@@ -31,6 +43,9 @@ compressor power}
 power: \verb{ramp * sum(|P_t - P_\{t-1\}|)} over the window, in the objective's
 price unit (EUR/kWh for \code{"cost"}), through one variable and two rows per
 slot, so a \code{"cost"} window without \code{lambda} stays an LP}
+
+\item{gas}{numeric, the gas backup's price per kW of heat and slot in the
+objective, 0 where the gas is not priced}
 }
 \value{
 positive number, in the objective's units per kW of heat and slot
@@ -42,6 +57,9 @@ compressor heat is worth more than it. For \code{"cost"} the marginal value is
 the highest absolute import or (clipped) export price; for \code{"grid"} the
 derivative of the squared net flow at its largest, \code{2 * (max|L - G| + Pc + Pb)}; a weight \code{w} mixes both as the objective does, a ramping penalty
 adds its largest derivative \code{4 * lambda * Pc}, and the L1 ramp penalty its
-own, \code{2 * ramp}.
+own, \code{2 * ramp}. A priced gas backup adds its price times the highest COP
+(at least 1), the gas that a kW of compressor load can save: the heat
+price then stays above the gas whatever its price, and so do the slack
+and the comfort floor priced from it.
 }
 \keyword{internal}

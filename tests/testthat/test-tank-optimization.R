@@ -789,6 +789,278 @@ test_that("a tank has one backup, and `Pg` is checked like `Pb`", {
 })
 
 
+# Gas price --------------------------------------------------------------------
+
+test_that("`gas_price`: each slot takes the cheaper of gas and the compressor", {
+  # No tank, 3 kW of heat in two slots at a COP of 3: the compressor's heat
+  # costs 0.15 / 3 = 0.05 EUR/kWh in the first and 0.45 / 3 = 0.15 in the
+  # second, against gas at 0.1
+  d <- tibble(
+    datetime = as.POSIXct("2024-01-01", tz = "UTC") + 3600 * 0:1,
+    production = 0,
+    static = 0,
+    heat_demand = 3,
+    cop = 3,
+    flexible = 1,
+    price_imported = c(0.15, 0.45),
+    price_exported = 0
+  )
+  P <- add_tank_optimization(
+    d, "cost", Tcap = 0, Pc = 2, Pg = 5, gas_price = 0.1, flex_window_hours = 2
+  )
+  expect_equal(as.numeric(P), c(1, 0))
+  expect_equal(attr(P, "gas_backup_kw"), c(0, 3))
+  expect_equal(attr(P, "unmet_heat_kw"), c(0, 0))
+  expect_equal(attr(P, "backup_kw"), c(0, 0))
+
+  # Without the price, gas is the last resort: the compressor gives both
+  P0 <- add_tank_optimization(d, "cost", Tcap = 0, Pc = 2, Pg = 5, flex_window_hours = 2)
+  expect_equal(as.numeric(P0), c(1, 1))
+  expect_equal(attr(P0, "gas_backup_kw"), c(0, 0))
+
+  # The same with the gas backup on one of two stores: only that store
+  # burns gas in the dear slot
+  d2 <- d
+  for (s in c("dhw", "space")) {
+    d2[[paste0("heat_demand_", s)]] <- d$heat_demand / 2
+    d2[[paste0("cop_", s)]] <- d$cop
+    d2[[paste0("flexible_", s)]] <- d$flexible / 2
+  }
+  d2 <- select(d2, -heat_demand, -cop, -flexible)
+  P2 <- add_tank_optimization(
+    d2, "cost", Tcap = 0, Pc = 2, Pg = c(5, NA), gas_price = 0.1,
+    stores = c("dhw", "space"), flex_window_hours = 2
+  )
+  expect_equal(attr(P2, "gas_backup_kw")$dhw, c(0, 1.5))
+  expect_equal(attr(P2, "power_kw")$dhw, c(0.5, 0))
+  expect_equal(attr(P2, "power_kw")$space, c(0.5, 0.5))
+  expect_null(attr(P2, "gas_backup_kw")$space)
+})
+
+test_that("`gas_price`: the tank heats ahead on cheap electricity, not on gas later", {
+  # 9 kWh of heat from 17:00 to 20:00 into an empty 9 kWh tank. Before 06:00
+  # the compressor's heat costs 0.15 / 3 = 0.05 EUR/kWh, after it 0.6 / 3 =
+  # 0.2.
+  d <- tank_data(heat_demand = replace(rep(0, 24), 18:20, 3))
+  d$price_imported <- ifelse(0:23 < 6, 0.15, 0.6)
+  heat_cost <- function(P) {
+    sum(d$price_imported * P) + g * sum(attr(P, "gas_backup_kw"))
+  }
+
+  # Gas at 0.1 is dearer than the cheap hours: the tank is filled before
+  # 06:00 and no gas is burnt, up to the rounding room below the top
+  g <- 0.1
+  P <- add_tank_optimization(d, "cost", Tcap = 9, Pc = 3, Pg = 5, SOCini = 0, gas_price = g)
+  H <- attr(P, "gas_backup_kw")
+  expect_equal(sum(3 * P[1:6]), 9, tolerance = 0.03)
+  expect_lte(sum(H), 0.02 + 1e-9)
+  expect_lte(sum(P[7:24]), 0.01 + 1e-9)
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, 24))
+  expect_lt(heat_cost(P), g * 9)
+
+  # Gas at 0.03 is cheaper than any compressor heat: the compressor stays
+  # off, and the gas backup serves the demand when it comes
+  g <- 0.03
+  P <- add_tank_optimization(d, "cost", Tcap = 9, Pc = 3, Pg = 5, SOCini = 0, gas_price = g)
+  expect_equal(as.numeric(P), rep(0, 24))
+  expect_equal(attr(P, "gas_backup_kw"), d$heat_demand)
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, 24))
+})
+
+test_that("`gas_price` under a weight costs `(1 - w) * gas_price`, and `w = 1` ignores it", {
+  # No tank, 10 kW of heat at a COP of 3 and 0.3 EUR/kWh, w = 0.5. The
+  # objective per slot is w * scale * P^2 + (1 - w) * (0.3 * P + g * H), with
+  # scale = 0.3^2 and H = 10 - 3 * P, which is least at
+  # P = (1 - w) * (3 * g - 0.3) / (2 * w * scale) = 1.67 kW for g = 0.2.
+  # Without the weight on the gas (g alone) it would be 5 kW.
+  d <- tibble(
+    datetime = as.POSIXct("2024-01-01", tz = "UTC") + 3600 * 0:1,
+    production = 0,
+    static = 0,
+    heat_demand = 10,
+    cop = 3,
+    flexible = 0,
+    price_imported = 0.3,
+    price_exported = 0
+  )
+  P <- add_tank_optimization(
+    d, 0.5, Tcap = 0, Pc = 10, Pg = 10, gas_price = 0.2, flex_window_hours = 2
+  )
+  expect_equal(as.numeric(P), rep(0.5 * (3 * 0.2 - 0.3) / (2 * 0.5 * 0.09), 2), tolerance = 0.01)
+  expect_equal(attr(P, "gas_backup_kw"), 10 - 3 * as.numeric(P), tolerance = 0.03)
+  # Without the price, the compressor gives it all
+  P0 <- add_tank_optimization(d, 0.5, Tcap = 0, Pc = 10, Pg = 10, flex_window_hours = 2)
+  expect_equal(as.numeric(P0), rep(10 / 3, 2), tolerance = 0.01)
+
+  # A weight of 1 is pure grid: `gas_price` is accepted and changes nothing
+  for (case in tank_gas_cases()[c("peak_w1", "cop0_grid", "capped_w05")]) {
+    args <- case[[2]]
+    args[[1]] <- 1
+    expect_identical(
+      run_tank_case(list(case[[1]], c(args, gas_price = 0.05))),
+      run_tank_case(list(case[[1]], args))
+    )
+  }
+})
+
+test_that("`gas_price` needs `Pg` and an objective with a cost part", {
+  d <- peak_data()
+  expect_error(
+    add_tank_optimization(d, "grid", Tcap = 3, Pc = 1, Pg = 3, gas_price = 0.1),
+    "`gas_price`.*cost"
+  )
+  # "grid" is the default objective
+  expect_error(
+    add_tank_optimization(d, Tcap = 3, Pc = 1, Pg = 3, gas_price = 0.1),
+    "`gas_price`.*cost"
+  )
+  for (Pg in list(NULL, 0)) {
+    expect_error(
+      add_tank_optimization(d, "cost", Tcap = 3, Pc = 1, Pg = Pg, gas_price = 0.1),
+      "`gas_price`.*`Pg`"
+    )
+  }
+  expect_error(
+    add_tank_optimization(d, "cost", Tcap = 3, Pc = 1, Pb = 3, gas_price = 0.1),
+    "`gas_price`.*`Pg`"
+  )
+  d2 <- tank_gas_cases()$stores_cost[[1]]
+  expect_error(
+    add_tank_optimization(
+      d2, "cost", Tcap = 3, Pc = 1, Pg = NA, gas_price = 0.1, stores = c("dhw", "space")
+    ),
+    "`gas_price`.*`Pg`"
+  )
+  for (gas_price in list(-0.1, NA_real_, c(0.1, 0.2), "0.1", Inf)) {
+    expect_error(
+      add_tank_optimization(d, "cost", Tcap = 3, Pc = 1, Pg = 3, gas_price = gas_price),
+      "`gas_price` must be a number at least 0"
+    )
+  }
+  # 0 is a price: free gas, which the cost LP burns before any electricity
+  # (with the 3 kWh the tank starts with used or not: heat left at the end
+  # is worth nothing, and gas costs nothing)
+  P <- add_tank_optimization(d, "cost", Tcap = 3, Pc = 1, Pg = 6, gas_price = 0)
+  expect_equal(as.numeric(P), rep(0, 24))
+  expect_gte(sum(attr(P, "gas_backup_kw")), sum(d$heat_demand) - 3 - 0.02)
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, 24))
+})
+
+test_that("a very high `gas_price` misses no capacity and cools below no floor that gas can hold", {
+  # No COP from 10:00 to 15:00, 3 kW of heat: a gas backup of 2 kW holds the
+  # floor of a 3 kWh tank for 2 kWh, and leaves 3 kWh unmet, however dear
+  # its gas
+  cop0 <- tank_gas_cases()$cop0_soft
+  P0 <- run_tank_case(cop0)
+  for (gas_price in c(0.1, 10, 1e4)) {
+    P <- run_tank_case(list(cop0[[1]], c(cop0[[2]], gas_price = gas_price)))
+    H <- attr(P, "gas_backup_kw")
+    expect_lte(max(abs(H[11:15] - 2)), 0.01 + 1e-9)
+    expect_equal(sum(attr(P, "unmet_heat_kw")), 3, tolerance = 0.02)
+    expect_equal(attr(P, "unmet_heat_kw"), attr(P0, "unmet_heat_kw"), tolerance = 0.02)
+  }
+
+  # A window solved with soft grid capacities: 6 kW of heat at a COP of 3
+  # against 0.5 kW of import capacity, which the compressor may miss by up
+  # to 0.5 kW. Gas holds the capacity, however dear: the slack's price, 10 *
+  # h, keeps above the gas the compressor would save by missing it.
+  n <- 3
+  solve <- function(Pg, gas_price) {
+    tank_solve_window(
+      G = rep(0, n), L = rep(0, n), Q = rep(6, n), cop = rep(3, n),
+      PI = rep(0.3, n), PE = rep(0, n),
+      import_capacity = rep(0.5, n), export_capacity = rep(10, n),
+      S0 = 0, Smin = 0, Smax = 0, Pc = 1, k = 1, dt = 1, objective = "cost",
+      Pg = Pg, gas_price = gas_price, soft = TRUE,
+      slack_import_max = rep(0.5, n), slack_export_max = rep(0, n)
+    )
+  }
+  for (gas_price in c(0.5, 10, 1e4)) {
+    sol <- solve(Pg = 5, gas_price = gas_price)
+    expect_equal(sol$status, "optimal")
+    expect_equal(sol$power, rep(0.5, n), tolerance = 1e-6)
+    expect_equal(sol$gas, rep(4.5, n), tolerance = 1e-6)
+    expect_lte(sol$unmet, 1e-5)
+    # Where gas cannot give it all, the capacity is missed for the rest
+    sol <- solve(Pg = 3, gas_price = gas_price)
+    expect_equal(sol$power, rep(1, n), tolerance = 1e-6)
+    expect_equal(sol$gas, rep(3, n), tolerance = 1e-6)
+  }
+  # A soft floor: 4 kWh of heat with the COP at 0 from a 3 kWh tank whose
+  # floor is at 1 kWh. Gas holds the floor (2 kWh of it), however dear:
+  # each kWh below the floor costs 20 * h per slot, and h counts the gas.
+  # The unmet heat's cap alone (none, with gas) would only ask for 1 kWh.
+  for (gas_price in c(0.5, 10, 1e4)) {
+    sol <- tank_solve_window(
+      G = rep(0, 4), L = rep(0, 4), Q = rep(1, 4), cop = rep(0, 4),
+      PI = rep(0.3, 4), PE = rep(0, 4),
+      import_capacity = rep(10, 4), export_capacity = rep(10, 4),
+      S0 = 3, Smin = 1, Smax = 3, Pc = 1, k = 1, dt = 1, objective = "cost",
+      Pg = 1, gas_price = gas_price, soft = TRUE
+    )
+    expect_equal(sum(sol$gas), 2, tolerance = 1e-6)
+    level <- tank_level_path(sol$power, rep(1, 4), rep(0, 4), 3, 1, 1, backup = sol$gas)
+    expect_gte(min(level), 1 - 1e-6)
+  }
+
+  # Below the compressor's heat at 0.3 / 3 = 0.1 EUR/kWh, gas runs first,
+  # and the compressor gives the rest within the capacity
+  sol <- solve(Pg = 5, gas_price = 0.05)
+  expect_equal(sol$power, rep(1 / 3, n), tolerance = 1e-6)
+  expect_equal(sol$gas, rep(5, n), tolerance = 1e-6)
+})
+
+test_that("with `gas_price` the rounded level holds where gas runs beside a compressor with room", {
+  # 15 minutes, a COP between 3 and 6 and an import price that crosses the
+  # gas price over the day. The 1.234 kW gas backup cannot carry the demand
+  # alone, so where gas is the cheaper it runs flat out next to a compressor
+  # below its cap, and both are rounded.
+  d <- small_tank_day()
+  h <- (seq_len(96) - 1) / 4
+  d$heat_demand <- 2 + 1.5 * sin(2 * pi * h / 7)
+  d$price_imported <- 0.25 + 0.2 * sin(2 * pi * h / 11)
+  d$import_capacity <- 100
+  for (Tcap in c(0, 0.58, 3)) {
+    P <- add_tank_optimization(
+      d, "cost", Tcap = Tcap, Pc = 2, Pg = 1.234, SOCmin = if (Tcap > 0) 20 else 0,
+      SOCini = 100, loss = 0.5, gas_price = 0.06, on_failure = "error"
+    )
+    H <- attr(P, "gas_backup_kw")
+    expect_true(any(H > 0 & P > 0 & P < 2), label = paste("Tcap", Tcap))
+    expect_true(any(H == 0 & P > 0), label = paste("Tcap", Tcap))
+    expect_lte(max(H), 1.23 + 1e-9)
+    expect_equal(attr(P, "unmet_heat_kw"), rep(0, 96))
+    # The exact level, against half a rounding step of heat in each slot
+    level <- tank_level_path(
+      as.numeric(P), d$heat_demand, d$cop, Tcap, (1 - 0.005)^0.25, 0.25,
+      backup = H
+    )[-1]
+    tol <- 0.005 * d$cop * 0.25 + 1e-9
+    expect_true(all(level >= Tcap * 0.2 * (Tcap > 0) - tol), label = paste("Tcap", Tcap))
+    expect_true(all(level <= Tcap + tol), label = paste("Tcap", Tcap))
+  }
+})
+
+test_that("without `gas_price` the gas backup's runs of 1.28.1 are unchanged", {
+  # Pinned from flextools 1.28.1, before `gas_price`: left out or `NULL`,
+  # and under `opt_objective = 1` given, it gives exactly those results
+  golden <- readRDS(test_path("golden-tank-gas-1.28.1.rds"))
+  cases <- tank_gas_cases()
+  expect_setequal(names(golden), names(cases))
+  for (key in names(cases)) {
+    args <- cases[[key]][[2]]
+    expect_identical(run_tank_case(cases[[key]]), golden[[key]], label = key)
+    args["gas_price"] <- list(NULL)
+    expect_identical(run_tank_case(list(cases[[key]][[1]], args)), golden[[key]], label = key)
+  }
+  expect_identical(
+    run_tank_case(list(peak_data(), list(1, Tcap = 3, Pc = 1, Pg = 3, gas_price = 0.1))),
+    golden$peak_w1
+  )
+  expect_identical(golden$peak_w1, golden$peak_grid)
+})
+
+
 # House behind the tank ---------------------------------------------------------
 
 # The tank's view of a run with a house: its demand is the heat it passes to

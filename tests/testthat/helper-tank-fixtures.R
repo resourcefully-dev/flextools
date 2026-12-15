@@ -150,7 +150,10 @@ hospital_tank_args <- list(
 # `golden-tank-gas-1.28.1.rds` from flextools 1.28.1, before `gas_price`:
 # the gas backup's tests below (the peak, the COP at 0, the import capacity,
 # a PV surplus, the soft floor), on every objective and solver, a store that
-# holds nothing, and two stores behind one compressor.
+# holds nothing, and two stores behind one compressor. The two stores differ
+# (their demand, COP and size) and hold their floors, so the optimum does not
+# depend on how a solver splits a tie between them; their gas runs where the
+# hot-water store's COP is 0.
 tank_gas_cases <- function() {
   cop0 <- tank_data(
     cop = replace(rep(3, 24), 11:15, 0),
@@ -166,11 +169,12 @@ tank_gas_cases <- function() {
     heat_demand = replace(rep(1, 24), 18:20, 6)
   )
   two <- peak_data()
-  for (s in c("dhw", "space")) {
-    two[[paste0("heat_demand_", s)]] <- two$heat_demand
-    two[[paste0("cop_", s)]] <- two$cop
-    two[[paste0("flexible_", s)]] <- two$flexible / 2
-  }
+  two$heat_demand_dhw <- replace(rep(0.3, 24), c(8, 20), 4)
+  two$cop_dhw <- replace(rep(2.5, 24), 20, 0)
+  two$flexible_dhw <- 0.2
+  two$heat_demand_space <- two$heat_demand
+  two$cop_space <- two$cop
+  two$flexible_space <- 0.5
   two <- dplyr::select(two, -heat_demand, -cop, -flexible)
   list(
     peak_grid = list(peak_data(), list("grid", Tcap = 3, Pc = 1, Pg = 3)),
@@ -189,7 +193,7 @@ tank_gas_cases <- function() {
     surplus_w05 = list(surplus, list(0.5, Tcap = 3, Pc = 1, Pg = 3)),
     no_tank_cost = list(peak_data(), list("cost", Tcap = 0, Pc = 1, Pg = 5)),
     stores_cost = list(two, list(
-      "cost", Tcap = 3, Pc = 1, Pg = c(3, NA), stores = c("dhw", "space")
+      "cost", Tcap = c(2, 9), Pc = 1.5, Pg = c(3, NA), stores = c("dhw", "space")
     ))
   )
 }

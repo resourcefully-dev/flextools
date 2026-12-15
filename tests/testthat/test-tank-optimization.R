@@ -1043,15 +1043,29 @@ test_that("with `gas_price` the rounded level holds where gas runs beside a comp
 
 test_that("without `gas_price` the gas backup's runs of 1.28.1 are unchanged", {
   # Pinned from flextools 1.28.1, before `gas_price`: left out or `NULL`,
-  # and under `opt_objective = 1` given, it gives exactly those results
+  # and under `opt_objective = 1` given, it gives exactly those results. As
+  # in the golden tests above, a slot on a rounding tie (1/3 kW of
+  # compressor on OSQP) may move by one step on another platform.
   golden <- readRDS(test_path("golden-tank-gas-1.28.1.rds"))
   cases <- tank_gas_cases()
   expect_setequal(names(golden), names(cases))
+  ties <- "peak_w05"
+  parts <- list(NULL, "backup_kw", "gas_backup_kw", "unmet_heat_kw")
   for (key in names(cases)) {
     args <- cases[[key]][[2]]
-    expect_identical(run_tank_case(cases[[key]]), golden[[key]], label = key)
     args["gas_price"] <- list(NULL)
-    expect_identical(run_tank_case(list(cases[[key]][[1]], args)), golden[[key]], label = key)
+    for (P in list(run_tank_case(cases[[key]]), run_tank_case(list(cases[[key]][[1]], args)))) {
+      if (key %in% ties) {
+        expect_identical(names(attributes(P)), names(attributes(golden[[key]])))
+        for (part in parts) {
+          x <- if (is.null(part)) as.numeric(P) else attr(P, part)
+          y <- if (is.null(part)) as.numeric(golden[[key]]) else attr(golden[[key]], part)
+          expect_lte(max(abs(x - y)), 0.01 + 1e-9, label = paste(key, part))
+        }
+      } else {
+        expect_identical(P, golden[[key]], label = key)
+      }
+    }
   }
   expect_identical(
     run_tank_case(list(peak_data(), list(1, Tcap = 3, Pc = 1, Pg = 3, gas_price = 0.1))),

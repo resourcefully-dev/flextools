@@ -113,9 +113,9 @@ penalty on battery discharge so the optimizer trades off energy cost
 savings against battery wear. When positive, the problem is solved as a
 pure LP (no binary variables) which is substantially faster than the default MILP.}
 
-\item{minimize_grid_congestion}{character, what \code{"cost"} and \code{"grid"}
-minimise of the grid congestion the battery cannot avoid, that is of the
-net flow above \code{import_capacity} or \code{export_capacity}. Under \code{"cost"}:
+\item{minimize_grid_congestion}{character, what the battery minimises of
+the grid congestion it cannot avoid, that is of the net flow above
+\code{import_capacity} or \code{export_capacity}. Under \code{"cost"}:
 \itemize{
 \item \code{"volume"} (default): the kWh above the capacity. Each kW and slot of
 congestion costs a penalty far above any energy price, and that is
@@ -143,8 +143,13 @@ below that level.
 \code{"volume"} (see above). With \code{"peak"} it leaves the same kWh above the
 capacity with the lowest highest step, and flattens the profile within
 that. \code{"capacity"} accepts \code{"peak"} and gives the same result with either:
-it always concentrates. A weight between 0 and 1 stops with an error on
-\code{"peak"}.}
+it always concentrates.
+
+With \code{"volume"} a weight between 0 and 1 leaves the battery idle in any
+window whose static net flow is above a capacity in some slot: such a
+window has no solution there. With \code{"peak"} the battery works in it as
+under \code{"grid"}, with the weighted objective within the least kWh and the
+lowest highest step.}
 }
 \value{
 numeric vector

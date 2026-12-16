@@ -237,7 +237,7 @@ Use it where the height of the congestion matters more than its duration, such a
 
 As an example, on a year at 15 minutes with a 400 kW import capacity, flat evening prices and an 800 kWh / 400 kW battery, `"peak"` brought the year's worst step above the capacity from 258 kW down to 206 kW and the mean of each day's worst step from 61 kW to 28 kW, with the same kWh above the capacity, the same solve time and an energy cost within 0.01 %, for about 42 % more slots over the capacity.
 
-`"grid"` accepts `"peak"` too, and decides the volume and the highest step before its own objective, as described for the [demand](#demand-optimization) above. `"capacity"` accepts it and gives the same result with either value, and a weight between 0 and 1 stops with an error.
+`"grid"` accepts `"peak"` too, and decides the volume and the highest step before its own objective, as described for the [demand](#demand-optimization) above. So does a [weight between 0 and 1](https://resourcefully-dev.github.io/flextools/articles/combined_optimization.html#battery-optimization). `"capacity"` accepts it and gives the same result with either value.
 
 ## Solver paths
 

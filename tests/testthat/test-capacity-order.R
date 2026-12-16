@@ -185,7 +185,44 @@ test_that("\"peak\": battery grid takes the same kWh off the highest steps", {
   }
 })
 
-test_that("\"peak\": battery grid levels an export miss", {
+test_that("\"peak\": a weighted battery works where it idles by default", {
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  level <- order_level(over0, 32)
+  for (objective in list(0.1, 0.5, 0.9)) {
+    for (lambda in c(0, 0.01)) {
+      B <- order_battery(
+        opt_data, objective, 50,
+        lambda = lambda, minimize_grid_congestion = "peak"
+      )
+      over <- order_over(opt_data, B)
+      expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-5)
+      expect_equal(max(over), level, tolerance = 1e-4)
+      expect_true(all(over <= over0 + 1e-3))
+      expect_equal(sum(B), 0, tolerance = 1e-3)
+    }
+  }
+  # The weight still decides the rest: less cost with more weight on it
+  opt_data$price_imported[order_h >= 2 & order_h < 4] <- 0.02
+  cost <- function(objective) {
+    B <- order_battery(
+      opt_data, objective, 50, minimize_grid_congestion = "peak"
+    )
+    sum((opt_data$static + B) * opt_data$price_imported) / 4
+  }
+  expect_lt(cost(0.01), cost("grid") - 0.5)
+})
+
+test_that("\"peak\": weights of 0 and 1 are the battery's pure objectives", {
+  opt_data <- order_data()
+  run <- function(objective) {
+    order_battery(opt_data, objective, 50, minimize_grid_congestion = "peak")
+  }
+  expect_identical(run(0), run("cost"))
+  expect_identical(run(1), run("grid"))
+})
+
+test_that("\"peak\": the battery levels an export miss", {
   opt_data <- order_data()
   over0 <- order_over(opt_data)
   opt_data$production <- over0 + 100
@@ -202,13 +239,15 @@ test_that("\"peak\": battery grid levels an export miss", {
   expect_equal(max(over), max(over0), tolerance = 1e-4)
 
   opt_data$production[order_day != 2] <- 50
-  B <- quietly(add_battery_optimization(
-    opt_data, "grid", Bcap = 40, Bc = 50, Bd = 50, SOCini = 20,
-    window_start_hour = 12, minimize_grid_congestion = "peak"
-  ))
-  over <- pmax(opt_data$production - B - 100, 0)
-  expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-4)
-  expect_equal(max(over), order_level(over0, 32), tolerance = 1e-4)
+  for (objective in list("grid", 0.5)) {
+    B <- quietly(add_battery_optimization(
+      opt_data, objective, Bcap = 40, Bc = 50, Bd = 50, SOCini = 20,
+      window_start_hour = 12, minimize_grid_congestion = "peak"
+    ))
+    over <- pmax(opt_data$production - B - 100, 0)
+    expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-4)
+    expect_equal(max(over), order_level(over0, 32), tolerance = 1e-4)
+  }
 })
 
 test_that("\"peak\": battery capacity and unmissed windows do not change", {
@@ -221,7 +260,12 @@ test_that("\"peak\": battery capacity and unmissed windows do not change", {
     run(opt_data, "capacity", "volume")
   )
   opt_data$import_capacity <- 140
-  expect_identical(run(opt_data, "grid", "peak"), run(opt_data, "grid", "volume"))
+  for (objective in list("grid", 0.5)) {
+    expect_identical(
+      run(opt_data, objective, "peak"),
+      run(opt_data, objective, "volume")
+    )
+  }
 })
 
 test_that("\"peak\": demand removes the kWh first, then the highest step", {

@@ -47,6 +47,110 @@ battery_solve_osqp <- function(P, q, A, lower, upper) {
 }
 
 
+#' Bounds of a battery window held at its least grid congestion
+#'
+#' Constraints on the battery power `B` that only the schedules with the least
+#' congestion volume, and of those the lowest highest step, satisfy (see
+#' [optimization_least_congestion()]), and the solution of the objective within
+#' them. The caller describes the objective on `[B, extra]`.
+#'
+#' @param net0 numeric vector, net flow without the battery (kW)
+#' @param lower,upper numeric vectors, the box of `B`, which admits each
+#'   capacity plus its slack
+#' @param lb_cumsum,ub_cumsum numeric vectors, limits of the stored energy
+#' @param import_capacity,export_capacity,import_slack,export_slack numeric
+#'   vectors, the capacities and how far each slot may miss them
+#' @param P,q the objective on `B` alone
+#' @param PI,PE numeric vectors, prices of the import and the export, or `NULL`
+#'   for an objective on `B` alone
+#'
+#' @return numeric vector, or `NULL` when a problem has no solution
+#' @keywords internal
+#'
+battery_solve_congested_window <- function(
+  net0,
+  lower,
+  upper,
+  lb_cumsum,
+  ub_cumsum,
+  import_capacity,
+  export_capacity,
+  import_slack,
+  export_slack,
+  P,
+  q,
+  PI = NULL,
+  PE = NULL
+) {
+  n <- length(net0)
+  energy_rows <- rbind(
+    triangulate_matrix(matrix(1, n, n), "l"),
+    rep(1, n)
+  )
+  least <- optimization_least_congestion(
+    A = energy_rows,
+    lhs = c(lb_cumsum, 0),
+    rhs = c(ub_cumsum, 0),
+    lower = lower,
+    upper = upper,
+    net0 = net0,
+    import_capacity = import_capacity,
+    export_capacity = export_capacity,
+    import_slack = import_slack,
+    export_slack = export_slack
+  )
+  if (is.null(least)) {
+    return(NULL)
+  }
+
+  A <- rbind(diag(n), energy_rows)
+  lb <- c(least$lower, least$lhs)
+  ub <- c(least$upper, least$rhs)
+  if (!is.null(PI)) {
+    # X = [B, I, E]. The box of B holds the net flow to its capacities, so the
+    # import and the export only have to follow it.
+    zeroMat <- matrix(0, n, n)
+    P_full <- matrix(0, 3 * n, 3 * n)
+    P_full[seq_len(n), seq_len(n)] <- as.matrix(P)
+    P <- P_full
+    q <- c(q, PI, -PE)
+    A <- rbind(
+      cbind(A, matrix(0, nrow(A), 2 * n)),
+      cbind(zeroMat, diag(n), zeroMat),
+      cbind(zeroMat, zeroMat, diag(n)),
+      cbind(diag(n), -diag(n), diag(n))
+    )
+    lb <- c(lb, rep(0, 2 * n), -net0)
+    ub <- c(
+      ub,
+      pmax(net0 + least$upper, 0),
+      pmax(-net0 - least$lower, 0),
+      -net0
+    )
+  }
+  sol <- solve_osqp(P, q, A, lb, ub, rho = optimization_congestion_rho())
+  if (is.null(sol$x)) {
+    return(NULL)
+  }
+  profile <- round(as.numeric(sol$x)[seq_len(n)], 6)
+
+  net <- net0 + profile
+  tol <- 2 * optimization_solution_tolerance()
+  if (
+    any(net > import_capacity + tol) || any(-net > export_capacity + tol)
+  ) {
+    message_once(battery_not_reachable_message())
+  }
+  profile
+}
+
+
+#' @keywords internal
+battery_not_reachable_message <- function() {
+  "\u26a0\ufe0f Optimization warning: grid capacity not reachable in some slots. The battery is operating at its physical limit there, so the capacity is approached but not met."
+}
+
+
 # Core window solver for grid/capacity: X = [B] --------------------------------
 
 #' Perform battery optimization for a single window (grid/capacity objective)
@@ -118,44 +222,25 @@ battery_solve_grid_window <- function(
   # for the heuristic fallback.
   lb_B_relaxed <- pmax(-Bd, G - L - export_capacity - slack_export_max)
   ub_B_relaxed <- pmin(Bc, G - L + import_capacity + slack_import_max)
-  not_reachable <- "\u26a0\ufe0f Optimization warning: grid capacity not reachable in some slots. The battery is operating at its physical limit there, so the capacity is approached but not met."
 
   if (soft_caps && minimize_grid_congestion == "peak") {
     # The congestion is decided first (its volume, then its highest step), and
     # the objective within what that leaves: no slack, and no re-pack of it.
-    Amat <- rbind(cumsumMat, rep(1, time_slots))
-    least <- optimization_least_congestion(
-      A = Amat,
-      lhs = c(lb_cumsum, 0),
-      rhs = c(ub_cumsum, 0),
+    profile <- battery_solve_congested_window(
+      net0 = L - G,
       lower = lb_B_relaxed,
       upper = ub_B_relaxed,
-      net0 = L - G,
+      lb_cumsum = lb_cumsum,
+      ub_cumsum = ub_cumsum,
       import_capacity = import_capacity,
       export_capacity = export_capacity,
       import_slack = slack_import_max,
-      export_slack = slack_export_max
+      export_slack = slack_export_max,
+      P = P,
+      q = q
     )
-    if (!is.null(least)) {
-      sol <- solve_osqp(
-        P,
-        q,
-        rbind(identityMat, Amat),
-        c(least$lower, least$lhs),
-        c(least$upper, least$rhs),
-        rho = optimization_congestion_rho()
-      )
-      if (!is.null(sol$x)) {
-        profile <- round(as.numeric(sol$x), 6)
-        net <- L - G + profile
-        if (
-          any(net > import_capacity + 2 * tol) ||
-            any(-net > export_capacity + 2 * tol)
-        ) {
-          message_once(not_reachable)
-        }
-        return(profile)
-      }
+    if (!is.null(profile)) {
+      return(profile)
     }
   }
 
@@ -265,7 +350,7 @@ battery_solve_grid_window <- function(
     }
     slack <- solution$profile[-seq_len(time_slots)]
     if (any(slack > tol + 1e-6)) {
-      message_once(not_reachable)
+      message_once(battery_not_reachable_message())
     }
     # Drop digits the solver does not guarantee: OSQP terminates at an absolute
     # tolerance of 1e-6, so anything below that is convergence residue rather
@@ -1099,7 +1184,8 @@ battery_combined_window <- function(
   import_capacity,
   export_capacity,
   w,
-  lambda = 0
+  lambda = 0,
+  minimize_grid_congestion = "volume"
 ) {
   G <- round(G, 2)
   L <- round(L, 2)
@@ -1144,6 +1230,28 @@ battery_combined_window <- function(
     slack_import_max[slack_import_max > 0] + tol
   slack_export_max[slack_export_max > 0] <-
     slack_export_max[slack_export_max > 0] + tol
+
+  if (soft_caps && minimize_grid_congestion == "peak") {
+    profile <- battery_solve_congested_window(
+      net0 = L - G,
+      lower = pmax(-Bd, G - L - export_capacity - slack_export_max),
+      upper = pmin(Bc, G - L + import_capacity + slack_import_max),
+      lb_cumsum = lb_soc,
+      ub_cumsum = ub_soc,
+      import_capacity = import_capacity,
+      export_capacity = export_capacity,
+      import_slack = slack_import_max,
+      export_slack = slack_export_max,
+      P = P_B,
+      q = q_grid,
+      PI = (1 - w) * PI,
+      PE = (1 - w) * PE_clipped
+    )
+    if (!is.null(profile)) {
+      return(profile)
+    }
+  }
+
   capacity_rows <- soft_caps ||
     any(import_capacity < 0) ||
     any(export_capacity < 0)
@@ -1326,9 +1434,9 @@ battery_combined_window <- function(
 #'   penalty on battery discharge so the optimizer trades off energy cost
 #'   savings against battery wear. When positive, the problem is solved as a
 #'   pure LP (no binary variables) which is substantially faster than the default MILP.
-#' @param minimize_grid_congestion character, what `"cost"` and `"grid"`
-#'   minimise of the grid congestion the battery cannot avoid, that is of the
-#'   net flow above `import_capacity` or `export_capacity`. Under `"cost"`:
+#' @param minimize_grid_congestion character, what the battery minimises of
+#'   the grid congestion it cannot avoid, that is of the net flow above
+#'   `import_capacity` or `export_capacity`. Under `"cost"`:
 #'
 #'   - `"volume"` (default): the kWh above the capacity. Each kW and slot of
 #'     congestion costs a penalty far above any energy price, and that is
@@ -1355,8 +1463,13 @@ battery_combined_window <- function(
 #'   `"volume"` (see above). With `"peak"` it leaves the same kWh above the
 #'   capacity with the lowest highest step, and flattens the profile within
 #'   that. `"capacity"` accepts `"peak"` and gives the same result with either:
-#'   it always concentrates. A weight between 0 and 1 stops with an error on
-#'   `"peak"`.
+#'   it always concentrates.
+#'
+#'   With `"volume"` a weight between 0 and 1 leaves the battery idle in any
+#'   window whose static net flow is above a capacity in some slot: such a
+#'   window has no solution there. With `"peak"` the battery works in it as
+#'   under `"grid"`, with the weighted objective within the least kWh and the
+#'   lowest highest step.
 #'
 #' @return numeric vector
 #' @export
@@ -1442,12 +1555,6 @@ add_battery_optimization <- function(
   minimize_grid_congestion <- optimization_check_grid_congestion(
     minimize_grid_congestion
   )
-  if (minimize_grid_congestion == "peak" && is.numeric(opt_objective)) {
-    stop(
-      "Error: `minimize_grid_congestion = \"peak\"` does not apply to a weight between 0 and 1.",
-      call. = FALSE
-    )
-  }
 
   dttm_seq <- opt_data$datetime
   time_resolution <- get_time_resolution(dttm_seq)
@@ -1550,7 +1657,8 @@ add_battery_optimization <- function(
         import_capacity = .x$import_capacity,
         export_capacity = .x$export_capacity,
         w = opt_objective,
-        lambda = lambda
+        lambda = lambda,
+        minimize_grid_congestion = minimize_grid_congestion
       )
     )
   } else {

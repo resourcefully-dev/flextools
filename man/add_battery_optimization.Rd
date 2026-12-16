@@ -46,7 +46,7 @@ A capacity the battery cannot physically reach is \emph{approached}, not dropped
 the battery operates at its limit and a warning is emitted once. The result
 is still guaranteed never to be worse than the profile without a battery, and
 slots that can meet their capacity remain strictly capped. The unavoidable
-miss is \emph{concentrated}: the capacity is met exactly for as many slots as the
+miss is \emph{concentrated} by default: the capacity is met exactly for as many slots as the
 battery's energy covers, rather than spread thinly so that every slot ends
 marginally over. Both leave the same volume unserved, but only the former
 reduces the number of slots in violation (see \code{get_energy_kpis()}'s
@@ -113,9 +113,9 @@ penalty on battery discharge so the optimizer trades off energy cost
 savings against battery wear. When positive, the problem is solved as a
 pure LP (no binary variables) which is substantially faster than the default MILP.}
 
-\item{minimize_grid_congestion}{character, what \code{"cost"} minimises of the
-grid congestion the battery cannot avoid, that is of the net flow above
-\code{import_capacity} or \code{export_capacity}:
+\item{minimize_grid_congestion}{character, what \code{"cost"} and \code{"grid"}
+minimise of the grid congestion the battery cannot avoid, that is of the
+net flow above \code{import_capacity} or \code{export_capacity}. Under \code{"cost"}:
 \itemize{
 \item \code{"volume"} (default): the kWh above the capacity. Each kW and slot of
 congestion costs a penalty far above any energy price, and that is
@@ -139,8 +139,11 @@ congestion episode in the same window is spread as with \code{"volume"}
 below that level.
 }
 
-\code{"grid"}, \code{"capacity"} and numeric weights concentrate the congestion on
-as few slots as possible instead (see above) and stop with an error on
+\code{"grid"} concentrates the congestion on as few slots as possible with
+\code{"volume"} (see above). With \code{"peak"} it leaves the same kWh above the
+capacity with the lowest highest step, and flattens the profile within
+that. \code{"capacity"} accepts \code{"peak"} and gives the same result with either:
+it always concentrates. A weight between 0 and 1 stops with an error on
 \code{"peak"}.}
 }
 \value{

@@ -1273,7 +1273,7 @@ battery_combined_window <- function(
 #' the battery operates at its limit and a warning is emitted once. The result
 #' is still guaranteed never to be worse than the profile without a battery, and
 #' slots that can meet their capacity remain strictly capped. The unavoidable
-#' miss is *concentrated*: the capacity is met exactly for as many slots as the
+#' miss is *concentrated* by default: the capacity is met exactly for as many slots as the
 #' battery's energy covers, rather than spread thinly so that every slot ends
 #' marginally over. Both leave the same volume unserved, but only the former
 #' reduces the number of slots in violation (see `get_energy_kpis()`'s
@@ -1326,9 +1326,9 @@ battery_combined_window <- function(
 #'   penalty on battery discharge so the optimizer trades off energy cost
 #'   savings against battery wear. When positive, the problem is solved as a
 #'   pure LP (no binary variables) which is substantially faster than the default MILP.
-#' @param minimize_grid_congestion character, what `"cost"` minimises of the
-#'   grid congestion the battery cannot avoid, that is of the net flow above
-#'   `import_capacity` or `export_capacity`:
+#' @param minimize_grid_congestion character, what `"cost"` and `"grid"`
+#'   minimise of the grid congestion the battery cannot avoid, that is of the
+#'   net flow above `import_capacity` or `export_capacity`. Under `"cost"`:
 #'
 #'   - `"volume"` (default): the kWh above the capacity. Each kW and slot of
 #'     congestion costs a penalty far above any energy price, and that is
@@ -1351,8 +1351,11 @@ battery_combined_window <- function(
 #'     congestion episode in the same window is spread as with `"volume"`
 #'     below that level.
 #'
-#'   `"grid"`, `"capacity"` and numeric weights concentrate the congestion on
-#'   as few slots as possible instead (see above) and stop with an error on
+#'   `"grid"` concentrates the congestion on as few slots as possible with
+#'   `"volume"` (see above). With `"peak"` it leaves the same kWh above the
+#'   capacity with the lowest highest step, and flattens the profile within
+#'   that. `"capacity"` accepts `"peak"` and gives the same result with either:
+#'   it always concentrates. A weight between 0 and 1 stops with an error on
 #'   `"peak"`.
 #'
 #' @return numeric vector

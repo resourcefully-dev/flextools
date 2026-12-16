@@ -232,12 +232,12 @@ $z^I$ is the window's highest congestion step on the import side. Lowering it by
 Use it where the height of the congestion matters more than its duration, such as the thermal limit of a transformer. What it costs:
 
 * **Solve time**: one variable and one row per slot that may be congested, and only in windows that have one. Over a year at 15 minutes it does not change the solve time, on the LP or on the MILP.
-* **Congested slots**: they go up, since every congested step ends a little over the capacity instead of some being cleared. This is the opposite of what the `"grid"` and combined objectives do, which *concentrate* the congestion on as few slots as possible (see `congestion_time` in `get_energy_kpis()`), and why `"peak"` is an option and not the default.
+* **Congested slots**: they go up, since every congested step ends a little over the capacity instead of some being cleared. This is the opposite of what the `"grid"` objective does by default, which is to *concentrate* the congestion on as few slots as possible (see `congestion_time` in `get_energy_kpis()`), and why `"peak"` is an option and not the default.
 * **Only the highest step of each window** is priced. A second, lower congestion episode in the same window is spread as with `"volume"` below that level.
 
 As an example, on a year at 15 minutes with a 400 kW import capacity, flat evening prices and an 800 kWh / 400 kW battery, `"peak"` brought the year's worst step above the capacity from 258 kW down to 206 kW and the mean of each day's worst step from 61 kW to 28 kW, with the same kWh above the capacity, the same solve time and an energy cost within 0.01 %, for about 42 % more slots over the capacity.
 
-`minimize_grid_congestion` is read by the `"cost"` objective only: the other objectives stop with an error on `"peak"`.
+`"grid"` accepts `"peak"` too, and decides the volume and the highest step before its own objective, as described for the [demand](#demand-optimization) above. `"capacity"` accepts it and gives the same result with either value, and a weight between 0 and 1 stops with an error.
 
 ## Solver paths
 

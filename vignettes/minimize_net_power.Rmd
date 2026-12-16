@@ -208,6 +208,8 @@ When no slot misses its capacity — including the default of no capacity limits
 
 **Forced flows.** A *negative* $IC_t$ is an obligation to export at least $|IC_t|$, and a negative $EC_t$ an obligation to import. The constraint $-EC_t \le L_t + B_t - G_t \le IC_t$ covers both without special casing. Because the slack penalty dominates the objective, such an obligation outranks it: the battery meets the capacity first and flattens second.
 
+**Where the congestion ends up.** By default the congestion that is left is concentrated on as few slots as possible. With `minimize_grid_congestion = "peak"` the battery leaves the same kWh above the capacity, but takes them off the highest steps first. The volume and the highest step are decided before the objective, as described for the [demand](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization), so there is no slack to price.
+
 If OSQP does not converge, a greedy forward-pass heuristic clipped to the feasible box is used, and as a last resort the battery is disabled for that window.
 
 

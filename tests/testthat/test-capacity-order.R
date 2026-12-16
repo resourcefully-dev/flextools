@@ -397,13 +397,13 @@ test_that("minimize_grid_congestion is checked in every function", {
   opt_data <- order_demand_data()
   expect_error(
     optimize_demand(opt_data, "cost", minimize_grid_congestion = "short"),
-    "minimize_grid_congestion"
+    "must be \"volume\" or \"peak\""
   )
   expect_error(
     smart_charging(
       order_sessions(), order_data(), "cost", "none", 1, 12,
       minimize_grid_congestion = "short"
     ),
-    "minimize_grid_congestion"
+    "must be \"volume\" or \"peak\""
   )
 })

@@ -264,7 +264,8 @@ smart_charging <- function(
   include_log = FALSE,
   show_progress = FALSE,
   lambda = 0,
-  allow_interruptions = FALSE
+  allow_interruptions = FALSE,
+  minimize_grid_congestion = c("volume", "peak")
 ) {
   if (show_progress) {
     cli::cli_h1("Set up")
@@ -325,6 +326,9 @@ smart_charging <- function(
   check_energy_ratios(energy_min, energy_max)
   check_charging_power_min(charging_power_min)
   check_allow_interruptions(allow_interruptions)
+  minimize_grid_congestion <- optimization_check_grid_congestion(
+    minimize_grid_congestion
+  )
   # The setpoints and the scheduler work in grid-side energy (see
   # sessions_to_grid_side()); the returned sessions are battery-side again.
   has_efficiency <- check_sessions_efficiency(sessions)
@@ -445,7 +449,8 @@ smart_charging <- function(
     opt_objective,
     lambda,
     energy_min,
-    energy_max
+    energy_max,
+    minimize_grid_congestion
   )
 
   # Scheduling --------------------------------------------------------------
@@ -1022,6 +1027,8 @@ arrange_by_flex_potential <- function(sessions, descendent = TRUE) {
 #' @param energy_min,energy_max numeric, minimum and maximum share (between 0
 #'   and 1) of each profile's energy the setpoint must carry. See
 #'   [smart_charging()].
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"`. See
+#'   [smart_charging()].
 #'
 #' @importFrom dplyr tibble %>% filter mutate select everything row_number left_join bind_rows any_of pull distinct between sym all_of
 #' @importFrom lubridate hour minute date
@@ -1040,8 +1047,19 @@ get_setpoints <- function(
   opt_objective,
   lambda,
   energy_min = 1,
-  energy_max = 1
+  energy_max = 1,
+  minimize_grid_congestion = "volume"
 ) {
+  # With "peak" the end weights are the pure objectives, as in
+  # optimize_demand(). With "volume" they stay combined problems, as they were.
+  if (is.numeric(opt_objective) && minimize_grid_congestion == "peak") {
+    if (opt_objective <= 0) {
+      opt_objective <- "cost"
+    } else if (opt_objective >= 1) {
+      opt_objective <- "grid"
+    }
+  }
+
   # Both ratios are shares of the responsive sessions' own demand `LF`; the
   # non-responsive demand `L_fixed_prof` is added back untouched below.
   energy_ratio <- c(energy_min, energy_max)
@@ -1157,7 +1175,8 @@ get_setpoints <- function(
             export_capacity = opt_data$export_capacity[opt_idxs],
             lambda = lambda,
             energy_ratio = energy_ratio,
-            cumsum_min = cumsum_min
+            cumsum_min = cumsum_min,
+            minimize_grid_congestion = minimize_grid_congestion
           )
         } else if (opt_objective == "capacity") {
           O <- demand_capacity_window(
@@ -1190,7 +1209,8 @@ get_setpoints <- function(
             w = opt_objective,
             lambda = lambda,
             energy_ratio = energy_ratio,
-            cumsum_min = cumsum_min
+            cumsum_min = cumsum_min,
+            minimize_grid_congestion = minimize_grid_congestion
           )
         } else {
           stop("Error: `opt_objective` not valid")
@@ -1360,7 +1380,8 @@ get_setpoints_parallel <- function(
   opt_objective,
   lambda,
   energy_min = 1,
-  energy_max = 1
+  energy_max = 1,
+  minimize_grid_congestion = "volume"
 ) {
   reset_message_once()
 
@@ -1378,7 +1399,8 @@ get_setpoints_parallel <- function(
           opt_objective = opt_objective,
           lambda = lambda,
           energy_min = energy_min,
-          energy_max = energy_max
+          energy_max = energy_max,
+          minimize_grid_congestion = minimize_grid_congestion
         )
       }
     )
@@ -1394,14 +1416,16 @@ get_setpoints_parallel <- function(
             opt_objective = opt_objective,
             lambda = lambda,
             energy_min = energy_min,
-            energy_max = energy_max
+            energy_max = energy_max,
+            minimize_grid_congestion = minimize_grid_congestion
           )
         },
         get_setpoints = get_setpoints,
         opt_objective = opt_objective,
         lambda = lambda,
         energy_min = energy_min,
-        energy_max = energy_max
+        energy_max = energy_max,
+        minimize_grid_congestion = minimize_grid_congestion
       )
     )
   }

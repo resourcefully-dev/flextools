@@ -1159,7 +1159,7 @@ test_that("minimize_grid_congestion = \"peak\" changes nothing without a missed 
   }
 })
 
-test_that("minimize_grid_congestion is checked and applies to the cost objective only", {
+test_that("minimize_grid_congestion is checked and refused between the weights", {
   opt_data <- peak_miss_data()
   expect_error(
     add_battery_optimization(
@@ -1174,15 +1174,13 @@ test_that("minimize_grid_congestion is checked and applies to the cost objective
     ),
     "minimize_grid_congestion"
   )
-  for (objective in list("grid", "capacity", 0.5)) {
-    expect_error(
-      add_battery_optimization(
-        opt_data, objective, Bcap = 15, Bc = 20, Bd = 20,
-        minimize_grid_congestion = "peak"
-      ),
-      "applies to `opt_objective = \"cost\"` only"
-    )
-  }
+  expect_error(
+    add_battery_optimization(
+      opt_data, 0.5, Bcap = 15, Bc = 20, Bd = 20,
+      minimize_grid_congestion = "peak"
+    ),
+    "does not apply to a weight"
+  )
   # A weight of 0 is the cost objective
   expect_no_error(suppressMessages(add_battery_optimization(
     opt_data, 0, Bcap = 15, Bc = 20, Bd = 20, minimize_grid_congestion = "peak"

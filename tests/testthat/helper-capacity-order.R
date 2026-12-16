@@ -65,3 +65,14 @@ order_over <- function(opt_data, load = 0) {
 order_summary <- function(over) {
   c(kwh = sum(over) / 4, peak = max(over))
 }
+
+# The level the highest steps of `over` (kW) come down to when `energy` kWh
+# are taken off them from the top, at most `power` kW in each slot
+order_level <- function(over, energy, power = Inf) {
+  level <- uniroot(
+    function(z) sum(pmin(pmax(over - z, 0), power)) / 4 - energy,
+    c(0, max(over)),
+    tol = 1e-8
+  )$root
+  max(level, max(over) - power)
+}

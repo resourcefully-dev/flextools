@@ -150,11 +150,260 @@ test_that("default: V2G holds a miss at the lowest level the cars sustain", {
     ))$setpoints$Fleet)
     expect_equal(order_summary(over), c(kwh = 38.05, peak = 10.31), tolerance = 5e-3)
   }
-  # Under "capacity" they discharge nothing: nothing can be charged back
-  # within the slice
+  # Under "capacity" they discharge nothing: the plan that discharges also
+  # keeps some of their own charge above the capacity at 17:00, so it is
+  # dropped for the one that only adds nothing to the breach
   over <- order_over(opt_data, quietly(smart_v2g(
     sessions, opt_data, "capacity", 1, 12,
     soc_final_min = 80, soc_max = 100
   ))$setpoints$Fleet)
   expect_equal(order_summary(over), c(kwh = 102.03, peak = 39.81), tolerance = 1e-3)
+})
+
+
+# minimize_grid_congestion = "peak" ----------------------------------------
+
+test_that("\"peak\": battery grid takes the same kWh off the highest steps", {
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  # 32 kWh above the empty battery. 50 kW can clear any step, 20 kW cannot.
+  level <- order_level(over0, 32)
+  for (power in c(20, 50)) {
+    for (lambda in c(0, 1)) {
+      run <- function(value) {
+        order_over(opt_data, order_battery(
+          opt_data, "grid", power,
+          lambda = lambda, minimize_grid_congestion = value
+        ))
+      }
+      over <- run("peak")
+      expect_equal(sum(over), sum(run("volume")), tolerance = 1e-5)
+      expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-5)
+      expect_equal(max(over), level, tolerance = 1e-4)
+      expect_true(all(over <= over0 + 1e-3))
+    }
+  }
+})
+
+test_that("\"peak\": battery grid levels an export miss", {
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  opt_data$production <- over0 + 100
+  opt_data$static <- 0
+  opt_data$import_capacity <- Inf
+  opt_data$export_capacity <- 100
+  B <- quietly(add_battery_optimization(
+    opt_data, "grid", Bcap = 40, Bc = 50, Bd = 50, SOCini = 20,
+    window_start_hour = 12, minimize_grid_congestion = "peak"
+  ))
+  over <- pmax(opt_data$production - B - 100, 0)[order_peak]
+  # The PV is above 100 kW only in the peak, and the discharge has to wait for
+  # room under the capacity: day 1 and 3 have none, so the battery idles
+  expect_equal(max(over), max(over0), tolerance = 1e-4)
+
+  opt_data$production[order_day != 2] <- 50
+  B <- quietly(add_battery_optimization(
+    opt_data, "grid", Bcap = 40, Bc = 50, Bd = 50, SOCini = 20,
+    window_start_hour = 12, minimize_grid_congestion = "peak"
+  ))
+  over <- pmax(opt_data$production - B - 100, 0)
+  expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-4)
+  expect_equal(max(over), order_level(over0, 32), tolerance = 1e-4)
+})
+
+test_that("\"peak\": battery capacity and unmissed windows do not change", {
+  opt_data <- order_data()
+  run <- function(opt_data, objective, value) {
+    order_battery(opt_data, objective, 50, minimize_grid_congestion = value)
+  }
+  expect_identical(
+    run(opt_data, "capacity", "peak"),
+    run(opt_data, "capacity", "volume")
+  )
+  opt_data$import_capacity <- 140
+  expect_identical(run(opt_data, "grid", "peak"), run(opt_data, "grid", "volume"))
+})
+
+test_that("\"peak\": demand removes the kWh first, then the highest step", {
+  # Day 2 has 8 slots of 5 kW after the peak: 10 of the 40 kWh can leave it
+  for (dip in c(FALSE, TRUE)) {
+    opt_data <- order_demand_data(dip)
+    over0 <- order_over(opt_data, opt_data$flexible)
+    level <- order_level(over0, 10, power = 10)
+    # MILP, QP with ramping, and the weights' QP
+    cases <- list(list(0, 0), list(0, 0.01), list(0.1, 0), list(0.5, 0), list(0.9, 0.01))
+    for (case in cases) {
+      O <- quietly(optimize_demand(
+        opt_data, case[[1]],
+        lambda = case[[2]], minimize_grid_congestion = "peak"
+      ))
+      over <- order_over(opt_data, O)
+      expect_equal(sum(over) / 4, sum(over0) / 4 - 10, tolerance = 1e-3)
+      expect_equal(max(over), level, tolerance = 1e-3)
+      # No slot worse than the load it starts from
+      expect_true(all(over <= over0 + 0.011))
+      expect_equal(sum(O), sum(opt_data$flexible), tolerance = 2e-3)
+    }
+  }
+})
+
+test_that("\"peak\": the objective still decides below the highest step", {
+  # With the same kWh and highest step, the cost is at most the grid's
+  opt_data <- order_demand_data(dip = TRUE)
+  cost <- function(objective) {
+    O <- quietly(optimize_demand(
+      opt_data, objective, minimize_grid_congestion = "peak"
+    ))
+    sum((opt_data$static + O) * opt_data$price_imported) / 4
+  }
+  opt_data$price_imported[order_day == 2 & order_h >= 23] <- 0.01
+  # More room than the load needs: the cheapest of it is used
+  opt_data$static[order_day == 2 & order_h >= 22] <- 60
+  expect_lt(cost("cost"), cost("grid") - 0.5)
+})
+
+test_that("\"peak\": demand takes an export miss from the highest steps", {
+  # 8 kW of load before a PV peak that exports up to 40 kW over the capacity.
+  # Export pays best in the peak, so the cost keeps the load out of it.
+  opt_data <- order_data()
+  surplus <- order_over(opt_data)
+  opt_data$static <- 0
+  opt_data$production <- ifelse(surplus > 0, 100 + surplus, 0)
+  opt_data$import_capacity <- Inf
+  opt_data$export_capacity <- 100
+  opt_data$load_capacity <- 15
+  opt_data$flexible <- ifelse(order_h >= 14 & order_h < 18, 8, 0)
+  opt_data$price_imported <- ifelse(surplus > 0, 0.30, 0.10)
+  opt_data$price_exported <- ifelse(surplus > 0, 0.25, 0.05)
+  over <- function(value, objective = "cost") {
+    O <- quietly(optimize_demand(
+      opt_data, objective, minimize_grid_congestion = value
+    ))
+    pmax(opt_data$production - O - 100, 0)
+  }
+  for (objective in list("cost", 0.2)) {
+    peak <- over("peak", objective)
+    expect_equal(sum(peak) / 4, sum(surplus) / 4 - 32, tolerance = 1e-3)
+    expect_equal(max(peak), order_level(surplus, 32, power = 15), tolerance = 1e-3)
+  }
+  expect_gt(sum(over("volume")) / 4, sum(surplus) / 4 - 31)
+})
+
+test_that("\"peak\": demand grid, capacity and unmissed windows do not change", {
+  opt_data <- order_demand_data(dip = TRUE)
+  run <- function(opt_data, objective, value) {
+    quietly(optimize_demand(opt_data, objective, minimize_grid_congestion = value))
+  }
+  for (objective in list("grid", "capacity", 1)) {
+    expect_identical(
+      run(opt_data, objective, "peak"),
+      run(opt_data, objective, "volume")
+    )
+  }
+  # Days 1 and 3 are within the capacity, and so is day 2 under 150 kW
+  for (objective in list("cost", 0.5)) {
+    expect_identical(
+      run(opt_data, objective, "peak")[order_day != 2],
+      run(opt_data, objective, "volume")[order_day != 2]
+    )
+  }
+  opt_data$import_capacity <- 150
+  for (objective in list("cost", 0.5)) {
+    expect_identical(
+      run(opt_data, objective, "peak"),
+      run(opt_data, objective, "volume")
+    )
+  }
+})
+
+test_that("\"peak\": smart charging keeps cheap energy under the capacity", {
+  opt_data <- order_data()
+  opt_data$price_imported[order_day == 2 & order_h >= 17 & order_h < 18] <- 0.05
+  for (objective in list("cost", 0.1, 0.5)) {
+    for (energy_min in c(1, 0.5, 0)) {
+      result <- quietly(smart_charging(
+        order_sessions(), opt_data, objective, "curtail", 1, 12,
+        energy_min = energy_min, minimize_grid_congestion = "peak"
+      ))
+      # Only the site's own breach is left, and no energy is dropped for it
+      for (load in list(result$setpoints$Fleet, result$demand$Fleet)) {
+        expect_equal(
+          order_summary(order_over(opt_data, load)),
+          c(kwh = 102.03, peak = 39.81),
+          tolerance = 1e-3
+        )
+        expect_equal(sum(load) / 4, 80, tolerance = 2e-3)
+      }
+    }
+  }
+})
+
+test_that("\"peak\": smart charging drops to the minimum energy before a capacity", {
+  # The cars leave at 22:00 and the site is at its capacity all the while, so
+  # everything they charge is above it: they charge `energy_min`
+  opt_data <- order_data()
+  opt_data$price_imported[order_day == 2 & order_h >= 17 & order_h < 18] <- 0.05
+  for (objective in list("cost", 0.5)) {
+    setpoint <- quietly(smart_charging(
+      order_sessions(hours = 5, energy = 10), opt_data, objective, "none",
+      1, 12,
+      energy_min = 0.5, minimize_grid_congestion = "peak"
+    ))$setpoints$Fleet
+    expect_equal(sum(setpoint) / 4, 20, tolerance = 2e-3)
+    expect_equal(
+      order_summary(order_over(opt_data, setpoint)),
+      c(kwh = 122.03, peak = 39.81),
+      tolerance = 1e-3
+    )
+  }
+})
+
+test_that("\"peak\": a saturated fleet levels its excess within its minimum", {
+  # As above, with 5 kW of room from 20:00: the fleet fits 10 kWh there and
+  # owes 20, so 10 kWh stay above the capacity, off the highest steps
+  opt_data <- order_data()
+  opt_data$static[order_peak] <- 100
+  opt_data$static[order_day == 2 & order_h >= 20 & order_h < 22] <- 95
+  opt_data$price_imported[order_day == 2 & order_h >= 17.5 & order_h < 18] <- 0.05
+  setpoint <- function(value) {
+    quietly(smart_charging(
+      order_sessions(hours = 5, energy = 10), opt_data, "cost", "none", 1, 12,
+      energy_min = 0.5, minimize_grid_congestion = value
+    ))$setpoints$Fleet
+  }
+  over <- order_over(opt_data, setpoint("peak"))
+  expect_equal(sum(over) / 4, 10, tolerance = 2e-3)
+  # The minimum-energy profile charges in four slots, 17:00 to 18:00
+  expect_equal(max(over), 10, tolerance = 2e-3)
+  expect_gt(max(order_over(opt_data, setpoint("volume"))), 12)
+})
+
+test_that("\"peak\": smart charging weights of 0 and 1 are the pure objectives", {
+  opt_data <- order_data()
+  opt_data$price_imported[order_day == 2 & order_h >= 17 & order_h < 18] <- 0.05
+  run <- function(objective, value) {
+    quietly(smart_charging(
+      order_sessions(), opt_data, objective, "curtail", 1, 12,
+      energy_min = 0.5, minimize_grid_congestion = value
+    ))[c("sessions", "setpoints", "demand")]
+  }
+  expect_identical(run(1, "peak"), run("grid", "peak"))
+  expect_identical(run(0, "peak"), run("cost", "peak"))
+  expect_identical(run("grid", "peak"), run("grid", "volume"))
+  expect_identical(run("capacity", "peak"), run("capacity", "volume"))
+})
+
+test_that("minimize_grid_congestion is checked in every function", {
+  opt_data <- order_demand_data()
+  expect_error(
+    optimize_demand(opt_data, "cost", minimize_grid_congestion = "short"),
+    "minimize_grid_congestion"
+  )
+  expect_error(
+    smart_charging(
+      order_sessions(), order_data(), "cost", "none", 1, 12,
+      minimize_grid_congestion = "short"
+    ),
+    "minimize_grid_congestion"
+  )
 })

@@ -63,6 +63,8 @@ battery_solve_osqp <- function(P, q, A, lower, upper) {
 #' @param export_capacity numeric vector, maximum grid export (kW)
 #' @param P numeric matrix, quadratic objective term
 #' @param q numeric vector, linear objective term
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"` (see
+#'   [add_battery_optimization()])
 #'
 #' @return numeric vector
 #' @keywords internal
@@ -79,7 +81,8 @@ battery_solve_grid_window <- function(
   import_capacity,
   export_capacity,
   P,
-  q
+  q,
+  minimize_grid_congestion = "volume"
 ) {
   G <- round(G, 2)
   L <- round(L, 2)
@@ -115,6 +118,46 @@ battery_solve_grid_window <- function(
   # for the heuristic fallback.
   lb_B_relaxed <- pmax(-Bd, G - L - export_capacity - slack_export_max)
   ub_B_relaxed <- pmin(Bc, G - L + import_capacity + slack_import_max)
+  not_reachable <- "\u26a0\ufe0f Optimization warning: grid capacity not reachable in some slots. The battery is operating at its physical limit there, so the capacity is approached but not met."
+
+  if (soft_caps && minimize_grid_congestion == "peak") {
+    # The congestion is decided first (its volume, then its highest step), and
+    # the objective within what that leaves: no slack, and no re-pack of it.
+    Amat <- rbind(cumsumMat, rep(1, time_slots))
+    least <- optimization_least_congestion(
+      A = Amat,
+      lhs = c(lb_cumsum, 0),
+      rhs = c(ub_cumsum, 0),
+      lower = lb_B_relaxed,
+      upper = ub_B_relaxed,
+      net0 = L - G,
+      import_capacity = import_capacity,
+      export_capacity = export_capacity,
+      import_slack = slack_import_max,
+      export_slack = slack_export_max
+    )
+    if (!is.null(least)) {
+      sol <- solve_osqp(
+        P,
+        q,
+        rbind(identityMat, Amat),
+        c(least$lower, least$lhs),
+        c(least$upper, least$rhs),
+        rho = optimization_congestion_rho()
+      )
+      if (!is.null(sol$x)) {
+        profile <- round(as.numeric(sol$x), 6)
+        net <- L - G + profile
+        if (
+          any(net > import_capacity + 2 * tol) ||
+            any(-net > export_capacity + 2 * tol)
+        ) {
+          message_once(not_reachable)
+        }
+        return(profile)
+      }
+    }
+  }
 
   if (!soft_caps) {
     # Fast path: every slot can meet its capacity, so no slack is needed and
@@ -222,9 +265,7 @@ battery_solve_grid_window <- function(
     }
     slack <- solution$profile[-seq_len(time_slots)]
     if (any(slack > tol + 1e-6)) {
-      message_once(
-        "\u26a0\ufe0f Optimization warning: grid capacity not reachable in some slots. The battery is operating at its physical limit there, so the capacity is approached but not met."
-      )
+      message_once(not_reachable)
     }
     # Drop digits the solver does not guarantee: OSQP terminates at an absolute
     # tolerance of 1e-6, so anything below that is convergence residue rather
@@ -302,7 +343,8 @@ battery_grid_window <- function(
   SOCini,
   import_capacity,
   export_capacity,
-  lambda = 0
+  lambda = 0,
+  minimize_grid_congestion = "volume"
 ) {
   time_slots <- length(G)
   lambdaMat <- get_lambda_matrix(time_slots)
@@ -321,7 +363,8 @@ battery_grid_window <- function(
     import_capacity,
     export_capacity,
     P,
-    q
+    q,
+    minimize_grid_congestion
   )
 }
 
@@ -1396,11 +1439,9 @@ add_battery_optimization <- function(
   minimize_grid_congestion <- optimization_check_grid_congestion(
     minimize_grid_congestion
   )
-  if (
-    minimize_grid_congestion == "peak" && !identical(opt_objective, "cost")
-  ) {
+  if (minimize_grid_congestion == "peak" && is.numeric(opt_objective)) {
     stop(
-      "Error: `minimize_grid_congestion = \"peak\"` applies to `opt_objective = \"cost\"` only.",
+      "Error: `minimize_grid_congestion = \"peak\"` does not apply to a weight between 0 and 1.",
       call. = FALSE
     )
   }
@@ -1433,7 +1474,8 @@ add_battery_optimization <- function(
         SOCini = SOCini,
         import_capacity = .x$import_capacity,
         export_capacity = .x$export_capacity,
-        lambda = lambda
+        lambda = lambda,
+        minimize_grid_congestion = minimize_grid_congestion
       )
     )
   } else if (opt_objective == "capacity") {

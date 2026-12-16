@@ -395,7 +395,7 @@ optimization_concentrate_slack <- function(
 #'
 #' Checks the `minimize_grid_congestion` argument of
 #' [add_battery_optimization()], [add_tank_optimization()],
-#' [optimize_demand()] and [smart_charging()]. `"volume"` is the default of
+#' [optimize_demand()], [smart_charging()] and [smart_v2g()]. `"volume"` is the default of
 #' them all; what `"peak"` adds is documented in each.
 #'
 #' @param minimize_grid_congestion character, `"volume"` or `"peak"`

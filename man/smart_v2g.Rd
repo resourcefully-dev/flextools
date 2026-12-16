@@ -20,7 +20,8 @@ smart_v2g(
   soc_min = 20,
   soc_max = 100,
   soc_final_min = soc_max,
-  cycle_cost = 0
+  cycle_cost = 0,
+  minimize_grid_congestion = c("volume", "peak")
 )
 }
 \arguments{
@@ -178,6 +179,22 @@ combined objective \code{w} counts \code{(1 - w)} of it, the cost side's share. 
 only to cut import, do not count it. With an \code{Efficiency} column, a kWh
 discharged to the grid drains \code{1 / Efficiency} kWh of battery, so the
 penalty per kWh to the grid is \code{cycle_cost / (BatteryCapacity * Efficiency)} (the mean of \code{BatteryCapacity * Efficiency} over the fleet).}
+
+\item{minimize_grid_congestion}{character, how \code{"cost"} and the combined
+objectives treat a grid capacity the vehicles cannot meet:
+\itemize{
+\item \code{"volume"} (default): the import is held at the lowest level above the
+capacity the vehicles can sustain, and the objective decides alone below
+it. The results of flextools 1.28.1.
+\item \code{"peak"}: the fewest kWh above \code{import_capacity} and \code{export_capacity}
+first, then the lowest highest step, then the objective. The departure
+levels stay ahead of the three: a session leaves below its energy only
+where \code{"volume"} would let it, when its charge does not fit beside what
+the rest of the site imports.
+}
+
+A window that can meet its capacities gives the same setpoint with either,
+as do \code{"grid"}, \code{"capacity"} and \code{"none"}.}
 }
 \value{
 list with setpoints, sessions and demand similar to

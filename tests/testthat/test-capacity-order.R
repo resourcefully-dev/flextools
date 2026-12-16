@@ -437,6 +437,154 @@ test_that("\"peak\": smart charging weights of 0 and 1 are the pure objectives",
   expect_identical(run("capacity", "peak"), run("capacity", "volume"))
 })
 
+# Cars that charge 20 kWh up to 80 % of their battery: a 60 kWh one arrives with
+# 16 kWh above its floor
+order_v2g <- function(opt_data, objective, value, efficiency = 1, n = 4,
+                      start = 17, ...) {
+  sessions <- order_sessions(n, start)
+  sessions$BatteryCapacity <- 60
+  if (efficiency < 1) {
+    sessions$Efficiency <- efficiency
+  }
+  quietly(smart_v2g(
+    sessions, opt_data, objective, 1, 12,
+    soc_final_min = 80, soc_max = 100,
+    minimize_grid_congestion = value, ...
+  ))
+}
+
+test_that("\"peak\": V2G removes the kWh first, then the highest step", {
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  level <- order_level(over0, 64, power = 44)
+  for (objective in list("cost", 0.1, 0.5)) {
+    for (lambda in c(0, 0.01)) {
+      result <- order_v2g(opt_data, objective, "peak", lambda = lambda)
+      for (load in list(result$setpoints$Fleet, result$demand$Fleet)) {
+        over <- order_over(opt_data, load)
+        expect_equal(sum(over) / 4, sum(over0) / 4 - 64, tolerance = 3e-3)
+        expect_equal(max(over), level, tolerance = 5e-3)
+        expect_true(all(over <= over0 + 0.011))
+      }
+      # They leave with their energy
+      expect_equal(sum(result$sessions$Energy), 80, tolerance = 5e-3)
+    }
+  }
+})
+
+test_that("\"peak\": V2G lowers the steps below one it cannot reach", {
+  # One car from 17:00 and three from 19:30. At 19:15 the one takes 11 kW off
+  # a 35.28 kW step, and by default that level holds for the whole evening,
+  # with energy left in the cars.
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  for (objective in list("cost", 0.5)) {
+    over <- function(value) {
+      order_over(
+        opt_data,
+        order_v2g(
+          opt_data, objective, value,
+          start = c(17, 19.5, 19.5, 19.5)
+        )$setpoints$Fleet
+      )
+    }
+    peak <- over("peak")
+    expect_equal(sum(peak) / 4, sum(over0) / 4 - 64, tolerance = 3e-3)
+    expect_equal(max(peak), over0[order_peak[6]] - 11, tolerance = 5e-3)
+    expect_true(all(peak <= over0 + 0.011))
+  }
+  opt_data$price_imported <- 0.30
+  volume <- order_over(opt_data, order_v2g(
+    opt_data, "cost", "volume",
+    start = c(17, 19.5, 19.5, 19.5)
+  )$setpoints$Fleet)
+  expect_gt(sum(volume) / 4, sum(over0) / 4 - 60)
+})
+
+test_that("\"peak\": V2G counts the charging losses in the level", {
+  # 64 kWh of battery give 64 * 0.9 kWh to the grid. With "volume" the plan
+  # leaves the losses out and the cars run empty before the peak ends.
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  level <- order_level(over0, 64 * 0.9, power = 44)
+  for (objective in list("cost", 0.5)) {
+    over <- function(value) {
+      order_over(
+        opt_data,
+        order_v2g(opt_data, objective, value, 0.9)$demand$Fleet
+      )
+    }
+    expect_equal(max(over("peak")), level, tolerance = 5e-3)
+    expect_equal(sum(over("peak")) / 4, sum(over0) / 4 - 57.6, tolerance = 3e-3)
+    expect_gt(max(over("volume")), level + 5)
+  }
+})
+
+test_that("\"peak\": V2G takes an export miss from the highest steps", {
+  # PV up to 40 kW over the export capacity while the cars are plugged in.
+  # Two cars take 40 kWh, and 24 of headroom, at up to 22 kW. Under "cost" they
+  # also discharge at 17:00 to make room, so only their power limits them.
+  opt_data <- order_data()
+  surplus <- order_over(opt_data)
+  opt_data$static <- 0
+  opt_data$production <- ifelse(surplus > 0, 100 + surplus, 0)
+  opt_data$import_capacity <- Inf
+  opt_data$export_capacity <- 100
+  opt_data$price_exported <- 0.05
+  for (objective in list("cost", 0.5)) {
+    result <- order_v2g(opt_data, objective, "peak", n = 2)
+    over <- pmax(opt_data$production - result$setpoints$Fleet - 100, 0)
+    taken <- if (objective == "cost") sum(pmin(surplus, 22)) / 4 else 64
+    expect_equal(sum(over) / 4, sum(surplus) / 4 - taken, tolerance = 3e-3)
+    expect_equal(max(over), max(surplus) - 22, tolerance = 5e-3)
+  }
+})
+
+test_that("\"peak\": V2G keeps its departure levels first", {
+  # Gone at 22:00 from a site at its capacity all evening: what they cannot
+  # charge is dropped as by default, and nothing is added to the miss
+  opt_data <- order_data()
+  for (objective in list("cost", 0.5)) {
+    run <- function(value) {
+      quietly(smart_v2g(
+        order_sessions(hours = 5, energy = 10), opt_data, objective, 1, 12,
+        minimize_grid_congestion = value
+      ))
+    }
+    peak <- run("peak")
+    expect_equal(
+      sum(peak$sessions$Energy), sum(run("volume")$sessions$Energy),
+      tolerance = 1e-2
+    )
+    expect_true(all(
+      order_over(opt_data, peak$setpoints$Fleet) <= order_over(opt_data) + 0.011
+    ))
+  }
+})
+
+test_that("\"peak\": V2G grid, capacity and unmissed windows do not change", {
+  opt_data <- order_data()
+  same <- function(opt_data, objective) {
+    parts <- c("sessions", "setpoints", "demand")
+    expect_identical(
+      order_v2g(opt_data, objective, "peak", 0.9)[parts],
+      order_v2g(opt_data, objective, "volume", 0.9)[parts]
+    )
+  }
+  same(opt_data, "grid")
+  same(opt_data, "capacity")
+  same(opt_data, 1)
+  opt_data$import_capacity <- 150
+  same(opt_data, "cost")
+  same(opt_data, 0.5)
+  # A weight of 0 is the cost
+  opt_data <- order_data()
+  expect_identical(
+    order_v2g(opt_data, 0, "peak")$setpoints,
+    order_v2g(opt_data, "cost", "peak")$setpoints
+  )
+})
+
 test_that("minimize_grid_congestion is checked in every function", {
   opt_data <- order_demand_data()
   expect_error(
@@ -446,6 +594,13 @@ test_that("minimize_grid_congestion is checked in every function", {
   expect_error(
     smart_charging(
       order_sessions(), order_data(), "cost", "none", 1, 12,
+      minimize_grid_congestion = "short"
+    ),
+    "must be \"volume\" or \"peak\""
+  )
+  expect_error(
+    smart_v2g(
+      order_sessions(), order_data(), "cost", 1, 12,
       minimize_grid_congestion = "short"
     ),
     "must be \"volume\" or \"peak\""

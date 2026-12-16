@@ -41,6 +41,10 @@
 # (`Hcap > 0`), so without them, and where the band holds, the problem is the
 # one without them.
 #
+# A store with no heat demand in a window is left out of it: no power, no
+# backup, and its level follows its losses. A window with no store left is not
+# solved.
+#
 # The level carries from one window to the next, so windows are solved in
 # order, and every slot no window optimises runs the static `flexible`
 # schedule.
@@ -1615,6 +1619,29 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' `flex_window_hours = 24 * window_days` every slot is optimised. The slots
 #' past `flex_window_hours` run the `flexible` schedule, without backup.
 #'
+#' @section Stores without heat demand:
+#' A tank is never charged when it has no heat to deliver. A store whose heat
+#' demand is 0 in every optimised slot of a window is **idle** there: it is
+#' left out of the window's problem, with zero compressor power and zero
+#' backup, and its level only follows its standing loss (it stays put with
+#' `loss = 0`). That holds whatever the objective: an idle tank absorbs no PV
+#' surplus and no cheap or negative price, does not help to hold an export
+#' capacity, and is not heated to hold its comfort floor. The heat it loses
+#' from below `SOCmin` is then unmet heat, as defined above, and the next
+#' window with demand starts from that level and heats the tank back above its
+#' floor as soon as it can.
+#'
+#' With `stores`, the others are optimised as if the idle ones were not there,
+#' sharing `Pc` (and the slack of a soft import capacity) among themselves. A
+#' window where every store is idle is not solved at all, and reports no grid
+#' capacity missed. An idle store stays off too in a window the solver fails
+#' on; the slots past `flex_window_hours` run `flexible` as always.
+#'
+#' A store with a house is idle only where, besides, the house may not hold any
+#' heat in the window: no demand either in the `house_horizon_hours` after any
+#' of its slots. Otherwise the tank may have heat to deliver, to warm the house
+#' for the demand after the window, and it is optimised as any other.
+#'
 #' @section The house behind the tank:
 #' With `Hcap` and `Hloss`, the building the tank heats is a second store
 #' behind it, a "virtual RC battery": `R` is the heat its interior holds above
@@ -1895,7 +1922,8 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #'
 #' @return numeric vector, the compressor's electric power (kW), one value per
 #'   `opt_data` row, rounded to 2 decimals: the optimised power in optimised
-#'   windows and `flexible` everywhere else, reduced where it would heat the
+#'   windows (0 in those without heat demand, see *Stores without heat
+#'   demand*) and `flexible` everywhere else, reduced where it would heat the
 #'   tank above `SOCmax`. Attributes:
 #'
 #' - `backup_kw`: numeric vector, one value per row, rounded to 2 decimals: the
@@ -2421,8 +2449,29 @@ add_tank_optimization <- function(
     # up to rounding, which the solver does not need to see
     S0 <- pmin(pmax(level, 0), Smax)
 
-    # One store goes to the solver as vectors and numbers
-    window_cols <- function(x) if (m == 1) x[idx, 1] else x[idx, , drop = FALSE]
+    # A store with no heat to deliver in the window is idle: it is not
+    # charged, whatever the surplus, the capacities or its floor, and its
+    # level follows its losses. Left in, its optimum is mostly no power at
+    # all, a problem OSQP may stall on. A store with a house is idle only
+    # where the house may not hold any heat either (`house_top`, 0 without a
+    # house): otherwise it may heat the house for the demand after the window.
+    idle <- colSums(Q[idx, , drop = FALSE] > 0) == 0 &
+      colSums(house_top[idx, , drop = FALSE] > 0) == 0
+    # Also where the solver fails and the other stores run `flexible`
+    P_out[idx, idle] <- 0
+    active <- which(!idle)
+    n_active <- length(active)
+    if (!n_active) {
+      level <- advance(level, idx)
+      pos <- max(idx) + 1L
+      next
+    }
+
+    # The window is the one of the stores left. One store goes to the solver
+    # as vectors and numbers
+    window_cols <- function(x) {
+      if (n_active == 1) x[idx, active] else x[idx, active, drop = FALSE]
+    }
     window_args <- list(
       G = G[idx],
       L = L[idx],
@@ -2432,24 +2481,25 @@ add_tank_optimization <- function(
       PE = opt_data$price_exported[idx],
       import_capacity = import_capacity[idx],
       export_capacity = export_capacity[idx],
-      S0 = S0,
-      Smin = Smin,
-      Smax = Smax,
+      S0 = S0[active],
+      Smin = Smin[active],
+      Smax = Smax[active],
       Pc = Pc,
-      k = k,
+      k = k[active],
       dt = dt,
       objective = opt_objective,
       lambda = lambda,
       ramp = ramp,
       minimize_grid_congestion = minimize_grid_congestion,
-      Pb = Pb,
-      Pg = Pg,
+      Pb = Pb[active],
+      Pg = Pg[active],
       gas_price = gas_price
     )
-    if (any(house)) {
-      window_args$Hcap <- Hcap
-      window_args$kh <- kh
-      window_args$R0 <- pmin(pmax(house_level, 0), Hcap)
+    R0 <- pmin(pmax(house_level, 0), Hcap)
+    if (any(house[active])) {
+      window_args$Hcap <- Hcap[active]
+      window_args$kh <- kh[active]
+      window_args$R0 <- R0[active]
       window_args$house_top <- window_cols(house_top)
     }
     sol <- do.call(tank_solve_window, window_args)
@@ -2464,7 +2514,7 @@ add_tank_optimization <- function(
       tol <- optimization_solution_tolerance()
       slack_import_max <- optimization_slack_ceiling(
         import_capacity[idx],
-        L[idx] + rowSums(flexible)[idx] - G[idx]
+        L[idx] + rowSums(flexible[idx, active, drop = FALSE]) - G[idx]
       )
       slack_export_max <- optimization_slack_ceiling(
         export_capacity[idx],
@@ -2509,70 +2559,73 @@ add_tank_optimization <- function(
       level <- run_flexible(level, idx)
     } else {
       n_idx <- length(idx)
-      sol_power <- matrix(sol$power, n_idx, m)
+      # One column per store left in the window, in the order of `active`
+      sol_power <- matrix(sol$power, n_idx, n_active)
       # The backup heater and the gas backup add heat to the tank alike, and a
       # tank has one of them at most: they are rounded as one backup
-      sol_backup <- matrix(sol$backup + sol$gas, n_idx, m)
-      sol_house <- if (any(house)) matrix(sol$house, n_idx, m) else NULL
-      target <- matrix(0, n_idx, m)
-      for (s in seq_len(m)) {
+      sol_backup <- matrix(sol$backup + sol$gas, n_idx, n_active)
+      sol_house <- if (any(house[active])) matrix(sol$house, n_idx, n_active) else NULL
+      target <- matrix(0, n_idx, n_active)
+      for (a in seq_len(n_active)) {
+        s <- active[a]
         if (house[s]) {
           # The heat into the house first: the tank's rounding then tracks its
           # level with the rounded heat as its demand
           house_target <- tank_house_path(
-            sol_house[, s], Q[idx, s], window_args$R0[s], kh[s], dt
+            sol_house[, a], Q[idx, s], R0[s], kh[s], dt
           )[-1]
           F_out[idx, s] <- tank_round_house(
             house_target, Q[idx, s], house_level[s], kh[s], dt, house_top[idx, s]
           )
         }
-        target[, s] <- tank_level_path(
-          sol_power[, s],
-          if (house[s]) sol_house[, s] else Q[idx, s],
+        target[, a] <- tank_level_path(
+          sol_power[, a],
+          if (house[s]) sol_house[, a] else Q[idx, s],
           cop[idx, s],
           S0[s],
           k[s],
           dt,
-          backup = sol_backup[, s]
+          backup = sol_backup[, a]
         )[-1]
       }
-      if (m == 1) {
+      if (n_active == 1) {
         rounded <- tank_round_power(
           target[, 1],
-          F_out[idx, 1],
-          cop[idx, 1],
-          level,
-          k,
+          F_out[idx, active],
+          cop[idx, active],
+          level[active],
+          k[active],
           dt,
           Pc,
           backup = sol_backup[, 1],
-          Pb = Pb + Pg,
+          Pb = (Pb + Pg)[active],
           power = sol_power[, 1],
-          Smax = rounding_top(1, idx)
+          Smax = rounding_top(active, idx)
         )
         rounded <- lapply(rounded, matrix, ncol = 1)
       } else {
         rounded <- tank_round_stores(
           target,
-          F_out[idx, , drop = FALSE],
-          cop[idx, , drop = FALSE],
-          level,
-          k,
+          F_out[idx, active, drop = FALSE],
+          cop[idx, active, drop = FALSE],
+          level[active],
+          k[active],
           dt,
           Pc,
           backup = sol_backup,
-          Pb = Pb + Pg,
+          Pb = (Pb + Pg)[active],
           power = sol_power,
-          Smax = vapply(seq_len(m), rounding_top, numeric(1), idx = idx),
-          Smin = Smin
+          Smax = vapply(active, rounding_top, numeric(1), idx = idx),
+          Smin = Smin[active]
         )
       }
-      P_out[idx, ] <- rounded$power
-      for (s in seq_len(m)) {
+      P_out[idx, active] <- rounded$power
+      for (a in seq_len(n_active)) {
+        s <- active[a]
         if (Pg[s] > 0) {
-          H_out[idx, s] <- rounded$backup[, s]
+          H_out[idx, s] <- rounded$backup[, a]
         } else {
-          B_out[idx, s] <- rounded$backup[, s]
+          B_out[idx, s] <- rounded$backup[, a]
         }
       }
       # The gas backup is not in the net flow

@@ -74,7 +74,8 @@ small_tank_args <- list(
 
 # Runs whose windows OSQP solves, with their results pinned in
 # `golden-tank-schedules.rds` from flextools 1.18.1, before the level was
-# normalised, and again from 1.27.0, without the end-of-window target: the
+# normalised, and again from 1.27.0, without the end-of-window target (and
+# `small_day_3kwh` from 1.29.0, which leaves a tank without demand idle): the
 # small-tank day with a larger tank or with demand, and the
 # OSQP fixtures below (grid, combined and ramping objectives, hourly and
 # 15-minute, with and without the soft floor and the backup heater).
@@ -196,4 +197,40 @@ tank_gas_cases <- function() {
       "cost", Tcap = c(2, 9), Pc = 1.5, Pg = c(3, NA), stores = c("dhw", "space")
     ))
   )
+}
+
+
+# A day without heat demand and without surplus, 15-minute slots: a static
+# load of 30 kW with a morning and an evening peak, and a COP between 3 and 6.
+# OSQP stalled on it behind a 20 kW heat pump with a partly full 3.5 kWh tank.
+idle_stall_day <- function() {
+  h <- (0:95) / 4
+  tibble(
+    datetime = as.POSIXct("2025-07-01", tz = "UTC") + 900 * (0:95),
+    production = 0,
+    static = 30 + 60 * exp(-(h - 19)^2 / 4) + 30 * exp(-(h - 8)^2 / 3),
+    heat_demand = 0,
+    cop = 4.5 - 1.5 * cos(2 * pi * (h - 16) / 24),
+    flexible = 0,
+    price_imported = 0.25,
+    price_exported = 0.05
+  )
+}
+
+
+# A space-heating store and a hot-water store behind one compressor, hourly:
+# `space` and `dhw` scale each day's demand of the store (0: none that day).
+# 2 kW of household load, with a PV surplus of up to 3 kW at noon.
+two_store_days <- function(space, dhw) {
+  days <- length(space)
+  h <- rep(0:23, days)
+  by_day <- function(x) rep(x, each = 24)
+  d <- tank_data(days = days, static = 2, production = 5 * pmax(0, sin(pi * (h - 6) / 12)))
+  d$heat_demand_space <- by_day(space) * ifelse(h %in% 6:22, 2, 1)
+  d$cop_space <- 4
+  d$flexible_space <- d$heat_demand_space / 4
+  d$heat_demand_dhw <- by_day(dhw) * ifelse(h %in% c(7, 20), 3, 0.2)
+  d$cop_dhw <- 2.5
+  d$flexible_dhw <- d$heat_demand_dhw / 2.5
+  dplyr::select(d, -heat_demand, -cop, -flexible)
 }

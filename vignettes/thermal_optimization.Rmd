@@ -244,6 +244,10 @@ So in terms of temperature: the backup heater runs when, with the compressor at 
 
 The soft floor only enters the problem of a window when the window has no solution that holds the floor. So, without a backup heater and with a band that the compressor can hold, the problem is exactly the one without it.
 
+## Windows without heat demand
+
+A tank is never charged when it has no heat to deliver. Where the heat demand is 0 in every slot of a window (a space-heating tank in summer), the tank is idle: it is left out of the problem, with no compressor and no backup power, and its level only follows its standing loss, also below its comfort floor. A PV surplus, a negative price or an export capacity does not charge it. With several stores behind one compressor, the others are still optimized, over the stores that are left; a window with no store left is not solved. A tank with a house behind it is idle only where the house may not hold heat for later demand either.
+
 ## Soft grid capacities
 
 As for the [battery](https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#battery-optimization), the grid import and export capacities are **soft**. When a window has no solution that holds the band within them (e.g. a PV surplus above the export capacity that a full tank cannot absorb, or an import capacity too low to cover the heat demand), it is solved with the soft comfort floor and with a penalised slack on each capacity, $s^I_t$ and $s^E_t$:

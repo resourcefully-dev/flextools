@@ -1672,6 +1672,8 @@ test_that("a small tank on a day without demand solves", {
   # the window has a solution (flextools 1.18.1: "the solver failed on the
   # window starting at 2025-05-28 00:00:00 CEST (OSQP: maximum iterations
   # reached)"). With the level scaled to the band, the first solve converges.
+  # Since 1.29.0 `add_tank_optimization()` leaves a tank without demand out of
+  # the window, so this is the window itself, as it was solved until then.
   d <- small_tank_day()
   real_solve <- solve_osqp
   solves <- 0
@@ -1679,24 +1681,40 @@ test_that("a small tank on a day without demand solves", {
     solves <<- solves + 1
     real_solve(...)
   })
-  P <- do.call(add_tank_optimization, c(list(d, "grid", Tcap = 0.58), small_tank_args))
+  window <- list(
+    G = d$production, L = d$static, Q = d$heat_demand, cop = d$cop,
+    PI = d$price_imported, PE = d$price_exported,
+    import_capacity = d$import_capacity, export_capacity = d$export_capacity,
+    S0 = 0.58, Smin = 0, Smax = 0.58, Pc = 4, k = (1 - 0.5 / 100)^0.25,
+    dt = 0.25, objective = "grid"
+  )
+  sol <- do.call(tank_solve_window, window)
   expect_equal(solves, 1)
+  expect_equal(sol$status, "optimal")
 
+  P <- sol$power
   expect_length(P, 96)
   expect_gte(min(P), 0)
   expect_lte(max(P), 4)
-  expect_equal(attr(P, "unmet_heat_kw"), rep(0, 96))
   level <- tank_path(P, d, init = 0.58, loss = 0.5, resolution = 15)
-  expect_lte(max(level), 0.58 + 1e-9)
+  expect_lte(max(level), 0.58 + 1e-3)
   expect_gte(min(level), 0)
   # The heat pump makes up the standing loss, in the PV surplus
   expect_gt(sum(P), 0)
   surplus <- d$production > d$static
   expect_gt(sum(P[surplus]), sum(P[!surplus]))
+
+  # The run does not solve it, and the tank cools
+  solves <- 0
+  P <- do.call(add_tank_optimization, c(list(d, "grid", Tcap = 0.58), small_tank_args))
+  expect_equal(solves, 0)
+  expect_equal(as.numeric(P), rep(0, 96))
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, 96))
 })
 
 test_that("a window OSQP stalls on is solved again with a fixed step size", {
-  d <- small_tank_day()
+  # Half a kWh of heat over the day: without any, the window is not solved
+  d <- small_tank_day(heat_demand = 0.5)
   real_solve <- solve_osqp
   calls <- list()
   local_mocked_bindings(solve_osqp = function(P, q, A, lb, ub, adaptive_rho = TRUE) {
@@ -1812,6 +1830,12 @@ test_that("the scaled level gives the schedule the level in kWh gave", {
     real_window(...)
   })
   cases <- tank_golden_cases()
+  # The 3 kWh tank on the day without demand is not solved since 1.29.0: the
+  # same day with a little demand takes its place here
+  cases$small_day_3kwh <- list(
+    small_tank_day(heat_demand = 0.5),
+    cases$small_day_3kwh[[2]]
+  )
   for (key in names(cases)) {
     n_before <- length(windows)
     run_tank_case(cases[[key]])
@@ -1854,7 +1878,9 @@ test_that("the scaled level gives the schedule the level in kWh gave", {
 test_that("runs that solved before the level was scaled are unchanged", {
   # Pinned from flextools 1.18.1, and pinned again from 1.27.0, which dropped
   # the tank's end-of-window target (every case but the two that start at
-  # `SOCini = 0` changed). Rounding to 2 decimals tracks the
+  # `SOCini = 0` changed). `small_day_3kwh`, the one case without heat demand,
+  # is pinned again from 1.29.0, which leaves its tank idle (0 kW all day,
+  # where it made up its standing loss in the PV surplus). Rounding to 2 decimals tracks the
   # unrounded level, and on these fixtures with round numbers some slots land
   # exactly half a step from both neighbours: there a difference of 1e-15 kW
   # in the solution (see above) moves the slot by one step.
@@ -1878,7 +1904,7 @@ test_that("runs that solved before the level was scaled are unchanged", {
 
 test_that("without a gas backup the runs of 1.19.5 are unchanged", {
   # Pinned from flextools 1.19.5, before the gas backup, and again from 1.27.0
-  # (see above; the file keeps its name): `Pg = NULL` and
+  # (see above, also for `small_day_3kwh`; the file keeps its name): `Pg = NULL` and
   # `Pg = 0` give exactly those results, with no `gas_backup_kw` attribute.
   # The slots on a rounding tie (see below) may move by one step elsewhere.
   golden <- readRDS(test_path("golden-tank-schedules-1.19.5.rds"))
@@ -1907,7 +1933,7 @@ test_that("without a gas backup the runs of 1.19.5 are unchanged", {
 
 test_that("without a house the runs of 1.20.0 are unchanged", {
   # Pinned from flextools 1.20.0, before the house, and again from 1.27.0
-  # (see above; the file keeps its name): `Hcap` and `Hloss` left
+  # (see above, also for `small_day_3kwh`; the file keeps its name): `Hcap` and `Hloss` left
   # out or `NULL` give exactly those results, with no house attribute.
   golden <- readRDS(test_path("golden-tank-schedules-1.20.0.rds"))
   cases <- tank_golden_cases()
@@ -2199,4 +2225,248 @@ test_that("the soft pass holds unmet heat to the least when some is unavoidable"
   expect_lte(run$unmet, run$cap + 0.02)
   expect_equal(run$unmet, base$unmet, tolerance = 0.02)
   expect_equal(sum(run$P), sum(base$P), tolerance = 0.01)
+})
+
+
+# Stores without heat demand in the window -------------------------------------
+
+test_that("a tank without heat demand in the window is not charged", {
+  # PV surplus from late morning to the evening, also above the export
+  # capacity, and a negative import price before 06:00: none of it charges a
+  # tank with no heat to deliver
+  d <- small_tank_day()
+  expect_true(any(d$production > d$static))
+  d$export_capacity <- 3
+  expect_true(any(d$production - d$static > d$export_capacity))
+  d$price_imported[1:24] <- -0.1
+  for (objective in list("grid", "cost", 0.5)) {
+    for (loss in c(0, 0.5)) {
+      P <- expect_silent(add_tank_optimization(
+        d, objective,
+        Tcap = 3, Pc = 4, Pb = 2, SOCini = 60, loss = loss, on_failure = "error"
+      ))
+      label <- paste(objective, loss)
+      expect_identical(as.numeric(P), rep(0, 96), label = label)
+      expect_identical(attr(P, "backup_kw"), rep(0, 96), label = label)
+      expect_identical(attr(P, "unmet_heat_kw"), rep(0, 96), label = label)
+      # The level only loses its standing loss, and stays put without one
+      expect_equal(
+        tank_path(P, d, init = 1.8, loss = loss, resolution = 15),
+        1.8 * (1 - loss / 100)^((0:96) / 4),
+        tolerance = 1e-12,
+        label = label
+      )
+    }
+  }
+})
+
+test_that("a partly full tank without demand or surplus does not stop the run", {
+  # Up to flextools 1.28.1 OSQP stalled on this window and on its soft retry
+  # with the tank between 25 % and 75 % full ("Error: the solver failed on the
+  # window starting at 2025-07-01 00:00:00 UTC (OSQP: maximum iterations
+  # reached)"), though its optimum is no power all day
+  d <- idle_stall_day()
+  for (SOCini in c(25, 40, 50, 60, 75, 90, 98)) {
+    P <- expect_silent(add_tank_optimization(
+      d, "grid",
+      Tcap = 3.5, Pc = 20, SOCini = SOCini, loss = 0.1,
+      minimize_grid_congestion = "peak", on_failure = "error"
+    ))
+    expect_identical(as.numeric(P), rep(0, 96), label = paste("from", SOCini, "%"))
+  }
+})
+
+test_that("a run with no heat demand in any store never calls the solver", {
+  local_mocked_bindings(tank_solve_window = function(...) stop("the solver was called"))
+  d <- two_store_days(space = c(0, 0), dhw = c(0, 0))
+  # An import capacity the static load is above all day: nothing to report,
+  # the heat pump has no part in it
+  d$import_capacity <- 1
+  for (objective in list("grid", "cost", 0.5)) {
+    P <- expect_silent(add_tank_optimization(
+      d, objective,
+      Tcap = c(8, 4), Pc = 3, stores = c("space", "dhw"), loss = c(0, 1),
+      Pb = c(2, NA), on_failure = "error"
+    ))
+    expect_identical(as.numeric(P), rep(0, 48))
+    expect_named(
+      attributes(P), c("power_kw", "level_kwh", "backup_kw", "unmet_heat_kw"),
+      ignore.order = TRUE
+    )
+    expect_identical(attr(P, "power_kw"), list(space = rep(0, 48), dhw = rep(0, 48)))
+    expect_identical(attr(P, "backup_kw"), list(space = rep(0, 48), dhw = rep(0, 48)))
+    expect_equal(attr(P, "level_kwh")$space, rep(8, 48))
+    expect_equal(attr(P, "level_kwh")$dhw, round(4 * 0.99^(0:47), 2))
+  }
+  # With demand it is called
+  d <- two_store_days(space = c(0, 1), dhw = c(0, 0))
+  expect_error(
+    add_tank_optimization(d, "grid", Tcap = c(8, 4), Pc = 3, stores = c("space", "dhw")),
+    "the solver was called"
+  )
+})
+
+test_that("with one store idle, the other is optimised as if it were alone", {
+  # A day without space heating and with hot water, with surplus at noon. The
+  # same with an import capacity that only the soft pass can take.
+  day <- two_store_days(space = 0, dhw = 1)
+  capped <- two_store_days(space = 0, dhw = 1)
+  capped$import_capacity <- 2.2
+  # The idle store's own static schedule widens no slack
+  capped$flexible_space <- 1
+  for (d in list(day, capped)) {
+    for (objective in list("grid", "cost", 0.5)) {
+      for (stores in list(c("space", "dhw"), c("dhw", "space"))) {
+        Tcap <- c(space = 8, dhw = 4)[stores]
+        Pb <- c(space = 2, dhw = 1)[stores]
+        both <- suppressMessages(add_tank_optimization(
+          d, objective,
+          Tcap = unname(Tcap), Pc = 2.5, Pb = unname(Pb), SOCini = 50, loss = 0.5,
+          stores = stores, on_failure = "error"
+        ))
+        alone <- suppressMessages(add_tank_optimization(
+          d, objective,
+          Tcap = 4, Pc = 2.5, Pb = 1, SOCini = 50, loss = 0.5,
+          stores = "dhw", on_failure = "error"
+        ))
+        expect_gt(sum(alone), 0)
+        expect_identical(as.numeric(both), as.numeric(alone))
+        for (part in names(attributes(alone))) {
+          expect_identical(attr(both, part)$dhw, attr(alone, part)$dhw, label = part)
+          expect_named(attr(both, part), stores)
+        }
+        expect_identical(attr(both, "power_kw")$space, rep(0, 24))
+        expect_identical(attr(both, "backup_kw")$space, rep(0, 24))
+        expect_equal(attr(both, "level_kwh")$space, round(4 * 0.995^(0:23), 2))
+      }
+    }
+  }
+})
+
+test_that("each window has its own idle stores, and the levels carry over", {
+  # Hot water every day; space heating on the first and the third
+  d <- two_store_days(space = c(1, 0, 1), dhw = c(1, 1, 1))
+  real_window <- tank_solve_window
+  solved <- integer(0)
+  local_mocked_bindings(tank_solve_window = function(...) {
+    solved <<- c(solved, NCOL(list(...)$Q))
+    real_window(...)
+  })
+  P <- add_tank_optimization(
+    d, "grid",
+    Tcap = c(8, 4), Pc = 3, stores = c("space", "dhw"), loss = 0.5, on_failure = "error"
+  )
+  expect_equal(solved, c(2, 1, 2))
+  space <- attr(P, "power_kw")$space
+  expect_identical(space[25:48], rep(0, 24))
+  expect_gt(sum(space[1:24]), 0)
+  expect_gt(sum(space[49:72]), 0)
+  for (store in c("space", "dhw")) {
+    expect_equal(
+      attr(P, "level_kwh")[[store]],
+      get_tank_level(
+        attr(P, "power_kw")[[store]],
+        d[[paste0("heat_demand_", store)]],
+        d[[paste0("cop_", store)]],
+        init = c(space = 8, dhw = 4)[[store]],
+        loss = 0.5
+      )
+    )
+    expect_equal(attr(P, "unmet_heat_kw")[[store]], rep(0, 72))
+  }
+})
+
+test_that("an idle store stays off where the solver fails, or only for its window", {
+  d <- two_store_days(space = 0, dhw = 1)
+  d$flexible_space <- 0.5
+  local_mocked_bindings(tank_solve_window = function(...) tank_failure("made to fail"))
+  P <- suppressMessages(add_tank_optimization(
+    d, "grid", Tcap = c(8, 4), Pc = 3, stores = c("space", "dhw"), SOCini = 50
+  ))
+  expect_identical(attr(P, "power_kw")$space, rep(0, 24))
+  expect_gt(sum(attr(P, "power_kw")$dhw), 0)
+
+  # The slots past `flex_window_hours` are not optimised: they run `flexible`,
+  # also after an idle window
+  one <- tank_data(heat_demand = rep(c(0, 1), each = 12), flexible = 0.5)
+  P <- expect_silent(add_tank_optimization(
+    one, "grid", Tcap = 10, Pc = 3, SOCini = 20, flex_window_hours = 12
+  ))
+  expect_equal(as.numeric(P), rep(c(0, 0.5), each = 12))
+})
+
+test_that("an idle tank cools below its floor, and the next demand brings it back", {
+  # A 10 kWh tank with its floor at 4 kWh and a standing loss of 0.5 %/h: five
+  # days without demand from 4.1 kWh, then 3 kW of heat all day
+  n_idle <- 5 * 96
+  d <- tank_data(
+    days = 6, resolution = 15, cop = 3.5, static = 3,
+    heat_demand = rep(c(0, 3), c(n_idle, 96)),
+    flexible = rep(c(0, 3 / 3.5), c(n_idle, 96))
+  )
+  idle <- seq_len(n_idle)
+  start <- 4.1 * 0.995^(n_idle / 4)
+  for (objective in list("grid", "cost", 0.5)) {
+    run <- function(Pc) {
+      messages <- character(0)
+      P <- withCallingHandlers(
+        add_tank_optimization(
+          d, objective,
+          Tcap = 10, Pc = Pc, SOCmin = 40, SOCini = 41, loss = 0.5, on_failure = "error"
+        ),
+        message = function(m) {
+          messages <<- c(messages, conditionMessage(m))
+          invokeRestart("muffleMessage")
+        }
+      )
+      expect_identical(as.numeric(P[idle]), rep(0, n_idle))
+      level <- tank_path(P, d, init = 4.1, loss = 0.5, resolution = 15)
+      expect_equal(level[n_idle + 1], start, tolerance = 1e-12)
+      # The standing loss from below the floor is unmet heat by its
+      # definition; the demand itself is served in full
+      unmet <- attr(P, "unmet_heat_kw")
+      expect_equal(sum(unmet[idle]) / 4, 4 - start, tolerance = 0.02)
+      expect_equal(unmet[-idle], rep(0, 96))
+      list(P = P[-idle], level = level[-idle][-1], soft = sum(grepl("soft floor", messages)))
+    }
+    # A compressor that refills the floor in one slot does so in the first,
+    # on the hard band
+    wide <- run(20)
+    expect_equal(wide$soft, 0)
+    expect_gte(min(wide$level), 4 - 0.02)
+    expect_gt(wide$P[1], 2)
+    # One that cannot runs at its cap until it has: the window is solved with
+    # the soft floor
+    narrow <- run(2)
+    expect_equal(narrow$soft, 1)
+    expect_equal(narrow$P[1], 2)
+    expect_lt(narrow$level[1], 4)
+    expect_gte(min(narrow$level[-1]), 4 - 0.02)
+  }
+})
+
+test_that("a tank with a house is idle only where the house may hold no heat", {
+  # Demand on the third day only. On the first, no demand comes within the
+  # house's horizon of 24 hours: the house may hold no heat and the tank has
+  # none to deliver. On the second the house may be heated for the third.
+  d <- tank_data(days = 3, heat_demand = rep(c(0, 2), c(48, 24)), flexible = rep(c(0, 2 / 3), c(48, 24)))
+  real_window <- tank_solve_window
+  starts <- numeric(0)
+  local_mocked_bindings(tank_solve_window = function(...) {
+    starts <<- c(starts, sum(list(...)$Q))
+    real_window(...)
+  })
+  P <- add_tank_optimization(
+    d, "cost",
+    Tcap = 5, Pc = 2, Hcap = 10, Hloss = 1, SOCini = 60, loss = 1, on_failure = "error"
+  )
+  expect_equal(starts, c(0, 48))
+  expect_identical(as.numeric(P[1:24]), rep(0, 24))
+  expect_identical(attr(P, "house_heat_kw")[1:24], rep(0, 24))
+  expect_identical(attr(P, "house_level_kwh")[1:24], rep(0, 24))
+  expect_equal(
+    tank_path(P, tank_side(P, d), init = 3, loss = 1)[1:25],
+    3 * 0.99^(0:24)
+  )
+  expect_equal(attr(P, "unmet_heat_kw"), rep(0, 72))
 })

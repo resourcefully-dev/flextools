@@ -59,7 +59,7 @@ Moreover, this optimization problem has exactly the constraints described in the
 * There is **no binary grid mode variable**, so per-slot exclusivity of import and export is not enforced as a hard constraint. Only the net flow $I_t - E_t$ is physically meaningful and it is always preserved, so the reported import and export profiles are collapsed to a single direction per slot afterwards.
 * Export prices are clipped to $PE_t \leftarrow \min(PE_t, PI_t)$ and the import and export upper bounds are tightened to their physically achievable per-slot values, which keeps the QP bounded below. A warning is emitted once when clipping occurs.
 
-The same minimal grid capacity relaxation described in the [net power article](https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#demand-optimization) applies to infeasible windows.
+The same minimal grid capacity relaxation described in the [net power article](https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#demand-optimization) applies to infeasible windows, and `minimize_grid_congestion = "peak"` keeps the capacities in them as described for the [cost objective](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization).
 
 
 # Battery optimization

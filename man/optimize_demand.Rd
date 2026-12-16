@@ -12,7 +12,8 @@ optimize_demand(
   window_days = 1,
   window_start_hour = 0,
   flex_window_hours = NULL,
-  lambda = 0
+  lambda = 0,
+  minimize_grid_congestion = c("volume", "peak")
 )
 }
 \arguments{
@@ -70,6 +71,27 @@ This optional feature lets you apply flexibility only during few hours from the 
 It must be lower than \code{window_days*24} hours.}
 
 \item{lambda}{numeric, penalty on change for the flexible load.}
+
+\item{minimize_grid_congestion}{character, what \code{"cost"} and numeric weights
+do in a window that cannot keep the net flow within \code{import_capacity} or
+\code{export_capacity}:
+\itemize{
+\item \code{"volume"} (default): each capacity is raised to what the original
+profile needs and the same objective is solved again, so the price
+decides alone up to there. Load may stay above a capacity where it could
+have come down. The results of flextools 1.28.1.
+\item \code{"peak"}: the capacities stay in the problem. The window is left with the
+fewest kWh above them the flexibility allows, then with the lowest
+highest step, and the objective decides only among the schedules that do
+both. Only the highest step of each window counts, not a second, lower
+one.
+}
+
+With both values no slot ends further above a capacity than the original
+profile, the slots within their capacity stay within it, and a window that
+can meet its capacities is solved the same. \code{"grid"} and \code{"capacity"} take
+the load off the highest steps already and give the same result with
+either.}
 }
 \value{
 numeric vector

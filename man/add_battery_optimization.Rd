@@ -46,9 +46,9 @@ A capacity the battery cannot physically reach is \emph{approached}, not dropped
 the battery operates at its limit and a warning is emitted once. The result
 is still guaranteed never to be worse than the profile without a battery, and
 slots that can meet their capacity remain strictly capped. The unavoidable
-miss is \emph{concentrated}: the capacity is met exactly for as many slots as the
-battery's energy covers, rather than spread thinly so that every slot ends
-marginally over. Both leave the same volume unserved, but only the former
+miss is \emph{concentrated} by default: the capacity is met exactly for as many
+slots as the battery's energy covers, rather than spread thinly so that every
+slot ends marginally over. Both leave the same volume unserved, but only the former
 reduces the number of slots in violation (see \code{get_energy_kpis()}'s
 \code{congestion_time}).
 
@@ -83,12 +83,13 @@ minimise the peak itself.}
 \item{SOCmax}{numeric, maximum State-of-Charge (\%)}
 
 \item{SOCini}{numeric, initial State-of-Charge (\%). Defaults to \code{SOCmin}.
-Every window starts and ends at \code{SOCini}, except under \code{"cost"}: there
+Every window starts and ends at \code{SOCini}, except under \code{"cost"}, and under
+\code{"grid"} and the weights with \code{minimize_grid_congestion = "peak"}: there
 each window starts where the previous one ended and \code{SOCini} is the
 reference it returns to. A window that cannot meet \code{import_capacity} or
 \code{export_capacity} may end below (or above) it to lower the breach, and the
 next windows charge (or discharge) back to it where they can. Meeting the
-capacities outranks the return, which outranks the energy price.}
+capacities outranks the return, which outranks the objective.}
 
 \item{window_days}{integer, optimization window length in days.}
 
@@ -113,9 +114,9 @@ penalty on battery discharge so the optimizer trades off energy cost
 savings against battery wear. When positive, the problem is solved as a
 pure LP (no binary variables) which is substantially faster than the default MILP.}
 
-\item{minimize_grid_congestion}{character, what \code{"cost"} minimises of the
-grid congestion the battery cannot avoid, that is of the net flow above
-\code{import_capacity} or \code{export_capacity}:
+\item{minimize_grid_congestion}{character, what the battery minimises of
+the grid congestion it cannot avoid, that is of the net flow above
+\code{import_capacity} or \code{export_capacity}. Under \code{"cost"}:
 \itemize{
 \item \code{"volume"} (default): the kWh above the capacity. Each kW and slot of
 congestion costs a penalty far above any energy price, and that is
@@ -139,9 +140,22 @@ congestion episode in the same window is spread as with \code{"volume"}
 below that level.
 }
 
-\code{"grid"}, \code{"capacity"} and numeric weights concentrate the congestion on
-as few slots as possible instead (see above) and stop with an error on
-\code{"peak"}.}
+\code{"grid"} concentrates the congestion on as few slots as possible with
+\code{"volume"} (see above). With \code{"peak"} it leaves the same kWh above the
+capacity with the lowest highest step, and flattens the profile within
+that. \code{"capacity"} accepts \code{"peak"} and gives the same result with either:
+it always concentrates.
+
+With \code{"volume"}, \code{"grid"} and the weights end every window at \code{SOCini}, so
+the battery cannot help in a window without room under the capacities to
+charge back. With \code{"peak"} such a window may end below (or above)
+\code{SOCini}, and the next ones return to it (see \code{SOCini}).
+
+With \code{"volume"} a weight between 0 and 1 leaves the battery idle in any
+window whose static net flow is above a capacity in some slot: such a
+window has no solution there. With \code{"peak"} the battery works in it as
+under \code{"grid"}, with the weighted objective within the least kWh and the
+lowest highest step.}
 }
 \value{
 numeric vector

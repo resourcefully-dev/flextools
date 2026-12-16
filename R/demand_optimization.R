@@ -363,7 +363,8 @@ demand_solve_qp_window <- function(solver_data, bounds) {
     q = q,
     A = solver_data$A,
     lb = bounds$lb,
-    ub = ub
+    ub = ub,
+    rho = solver_data$rho
   )
 }
 
@@ -1106,6 +1107,25 @@ demand_capacity_window <- function(
 #' This optional feature lets you apply flexibility only during few hours from the `window_start_hour`.
 #' It must be lower than `window_days*24` hours.
 #' @param lambda numeric, penalty on change for the flexible load.
+#' @param minimize_grid_congestion character, what `"cost"` and numeric weights
+#'   do in a window that cannot keep the net flow within `import_capacity` or
+#'   `export_capacity`:
+#'
+#'   - `"volume"` (default): each capacity is raised to what the original
+#'     profile needs and the same objective is solved again, so the price
+#'     decides alone up to there. Load may stay above a capacity where it could
+#'     have come down. The results of flextools 1.28.1.
+#'   - `"peak"`: the capacities stay in the problem. The window is left with the
+#'     fewest kWh above them the flexibility allows, then with the lowest
+#'     highest step, and the objective decides only among the schedules that do
+#'     both. Only the highest step of each window counts, not a second, lower
+#'     one.
+#'
+#'   With both values no slot ends further above a capacity than the original
+#'   profile, the slots within their capacity stay within it, and a window that
+#'   can meet its capacities is solved the same. `"grid"` and `"capacity"` take
+#'   the load off the highest steps already and give the same result with
+#'   either.
 #'
 #' @return numeric vector
 #' @export
@@ -1122,8 +1142,12 @@ optimize_demand <- function(
   window_days = 1,
   window_start_hour = 0,
   flex_window_hours = NULL,
-  lambda = 0
+  lambda = 0,
+  minimize_grid_congestion = c("volume", "peak")
 ) {
+  minimize_grid_congestion <- optimization_check_grid_congestion(
+    minimize_grid_congestion
+  )
   # Validate and complete the contextual input data.
   opt_data <- check_optimization_data(opt_data, opt_objective)
   if (is.null(opt_data)) {
@@ -1211,7 +1235,8 @@ optimize_demand <- function(
         LFmax = .x$load_capacity,
         import_capacity = .x$import_capacity,
         export_capacity = .x$export_capacity,
-        lambda = lambda
+        lambda = lambda,
+        minimize_grid_congestion = minimize_grid_congestion
       )
     )
   } else if (is.numeric(opt_objective)) {
@@ -1231,7 +1256,8 @@ optimize_demand <- function(
         import_capacity = .x$import_capacity,
         export_capacity = .x$export_capacity,
         lambda = lambda,
-        w = opt_objective
+        w = opt_objective,
+        minimize_grid_congestion = minimize_grid_congestion
       )
     )
   } else {
@@ -1281,6 +1307,9 @@ optimize_demand <- function(
 #'   that have departed by then (see `get_flex_envelope()`). Only applies to
 #'   `direction = "forward"`, and is capped at `cumsum(LF)` so the original
 #'   profile stays feasible.
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"`: how a
+#'   window that cannot meet its grid capacities is solved, for the objectives
+#'   priced on the grid flows (see [optimize_demand()]).
 #'
 #' @return numeric vector
 #' @keywords internal
@@ -1297,7 +1326,8 @@ demand_solve_window <- function(
   P,
   q,
   energy_ratio = c(1, 1),
-  cumsum_min = NULL
+  cumsum_min = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   # The original implementation rounded the inputs to avoid tiny numerical
   # inconsistencies between bounds. That behavior is kept unchanged.
@@ -1331,6 +1361,7 @@ demand_solve_window <- function(
     export_capacity,
     cumsum_min
   )
+  q_objective <- q
 
   # Energy the optimized load must carry: by default exactly the profile's own
   # (`energy_ratio = c(1, 1)`), otherwise the range `[min, max] * sum(LF)`.
@@ -1588,6 +1619,26 @@ demand_solve_window <- function(
     return(demand_extract_solution(O$x, solver_data))
   }
 
+  if (has_grid_flows && minimize_grid_congestion == "peak") {
+    solver_data$q <- q_objective
+    O <- demand_solve_congested_window(
+      solver_data,
+      G,
+      LF,
+      LS,
+      import_capacity,
+      export_capacity,
+      energy_ratio
+    )
+    if (!is.null(O)) {
+      message_once(
+        "\u26A0\uFE0F Optimization warning: the grid capacity cannot be met in some windows. Leaving the least energy above it there, with the lowest highest step."
+      )
+      return(O)
+    }
+    solver_data$q <- q
+  }
+
   # Fallback solves: the original grid limits make the problem infeasible.
   # Instead of removing the grid constraints entirely (an unconstrained solve
   # that could shift energy into new, worse violations), raise the per-slot
@@ -1663,6 +1714,118 @@ demand_solve_window <- function(
     ". No optimization provided."
   ))
   LF
+}
+
+
+#' Solve a demand window that cannot meet its grid capacities
+#'
+#' The fallback of `demand_solve_window()` with `minimize_grid_congestion =
+#' "peak"`, for the objectives priced on the grid flows (cost and combined).
+#' The capacities stay in the problem: the energy above them comes first, the
+#' highest step second (see [optimization_least_congestion()]), then the
+#' energy kept where `energy_ratio` is a range, and the objective last.
+#'
+#' Each slot may miss its capacity only as far as a reference profile does: the
+#' flexible load at its minimum energy, raised where the site would otherwise
+#' export more than it may. With `energy_ratio = c(1, 1)` that is the original
+#' profile. The reference is a feasible point by construction, so a slot within
+#' its capacity stays within it and none ends worse than the reference.
+#'
+#' @param solver_data list, the problem of `demand_solve_window()`, with the
+#'   objective's own `q`
+#' @param G,LF,LS,import_capacity,export_capacity,energy_ratio see
+#'   `demand_solve_window()`
+#'
+#' @return the optimized load as `demand_extract_solution()` returns it, or
+#'   `NULL` without a solution
+#' @keywords internal
+#'
+demand_solve_congested_window <- function(
+  solver_data,
+  G,
+  LF,
+  LS,
+  import_capacity,
+  export_capacity,
+  energy_ratio
+) {
+  n <- solver_data$time_slots
+  import_capacity <- as.numeric(rep_len(import_capacity, n))
+  export_capacity <- as.numeric(rep_len(export_capacity, n))
+  net0 <- LS - G
+
+  LF_ref <- round(
+    pmin(
+      pmax(LF * energy_ratio[1], -net0 - export_capacity),
+      LF * energy_ratio[2]
+    ),
+    2
+  )
+  import_slack <- optimization_slack_ceiling(import_capacity, net0 + LF_ref)
+  export_slack <- optimization_slack_ceiling(export_capacity, -net0 - LF_ref)
+
+  # The rows of the hard problem (load, import, export, balance, cumulative
+  # load and energy) with the capacities raised by the slack, and the reference
+  # kept inside them whatever the rounding.
+  bounds <- solver_data$bounds_with_capacities(
+    import_capacity + import_slack,
+    export_capacity + export_slack
+  )
+  lb <- bounds$lb
+  ub <- bounds$ub
+  load_rows <- seq_len(n)
+  flow_rows <- 4 * n + seq_len(n + 1)
+  flow_ref <- c(cumsum(LF_ref), sum(LF_ref))
+  lb[load_rows] <- pmin(lb[load_rows], LF_ref)
+  ub[load_rows] <- pmax(ub[load_rows], LF_ref)
+  lb[flow_rows] <- pmin(lb[flow_rows], flow_ref)
+  ub[flow_rows] <- pmax(ub[flow_rows], flow_ref)
+
+  least <- optimization_least_congestion(
+    A = solver_data$A[flow_rows, load_rows],
+    lhs = lb[flow_rows],
+    rhs = ub[flow_rows],
+    lower = lb[load_rows],
+    upper = ub[load_rows],
+    net0 = net0,
+    import_capacity = import_capacity,
+    export_capacity = export_capacity,
+    import_slack = import_slack,
+    export_slack = export_slack,
+    energy = if (energy_ratio[1] < energy_ratio[2]) rep(1, n)
+  )
+  if (is.null(least)) {
+    return(NULL)
+  }
+  lb[load_rows] <- least$lower
+  ub[load_rows] <- least$upper
+  lb[flow_rows] <- least$lhs
+  ub[flow_rows] <- least$rhs
+  if (!is.null(least$energy)) {
+    lb[5 * n + 1] <- max(lb[5 * n + 1], least$energy)
+  }
+
+  # The load's box holds the net flow to its capacities, so the import and the
+  # export only need to follow it.
+  import_ub <- pmax(ub[load_rows] + net0, 0)
+  export_ub <- pmax(-net0 - lb[load_rows], 0)
+  ub[n + load_rows] <- import_ub
+  ub[2 * n + load_rows] <- export_ub
+
+  solver_data$rho <- optimization_congestion_rho()
+  solution <- demand_select_window_solver(solver_data)(
+    solver_data,
+    list(
+      lb = lb,
+      ub = ub,
+      import_mode_ub = import_ub,
+      export_mode_ub = export_ub
+    )
+  )
+  if (!demand_highs_is_optimal(solution$result)) {
+    return(NULL)
+  }
+  demand_extract_solution(solution$x, solver_data)
 }
 
 
@@ -1755,7 +1918,8 @@ demand_cost_window <- function(
   export_capacity,
   lambda = 0,
   energy_ratio = c(1, 1),
-  cumsum_min = NULL
+  cumsum_min = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   time_slots <- length(LF)
   identityMat <- diag(time_slots)
@@ -1800,7 +1964,8 @@ demand_cost_window <- function(
     P,
     q,
     energy_ratio,
-    cumsum_min
+    cumsum_min,
+    minimize_grid_congestion
   )
 }
 
@@ -1842,7 +2007,8 @@ demand_combined_window <- function(
   w,
   lambda,
   energy_ratio = c(1, 1),
-  cumsum_min = NULL
+  cumsum_min = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   time_slots <- length(LF)
   identityMat <- diag(time_slots)
@@ -1886,6 +2052,7 @@ demand_combined_window <- function(
     P,
     q,
     energy_ratio,
-    cumsum_min
+    cumsum_min,
+    minimize_grid_congestion
   )
 }

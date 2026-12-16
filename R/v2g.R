@@ -100,6 +100,20 @@
 #'   discharged to the grid drains `1 / Efficiency` kWh of battery, so the
 #'   penalty per kWh to the grid is `cycle_cost / (BatteryCapacity *
 #'   Efficiency)` (the mean of `BatteryCapacity * Efficiency` over the fleet).
+#' @param minimize_grid_congestion character, how `"cost"` and the combined
+#'   objectives treat a grid capacity the vehicles cannot meet:
+#'
+#'   - `"volume"` (default): the import is held at the lowest level above the
+#'     capacity the vehicles can sustain, and the objective decides alone below
+#'     it. The results of flextools 1.28.1.
+#'   - `"peak"`: the fewest kWh above `import_capacity` and `export_capacity`
+#'     first, then the lowest highest step, then the objective. The departure
+#'     levels stay ahead of the three: a session leaves below its energy only
+#'     where `"volume"` would let it, when its charge does not fit beside what
+#'     the rest of the site imports.
+#'
+#'   A window that can meet its capacities gives the same setpoint with either,
+#'   as do `"grid"`, `"capacity"` and `"none"`.
 #'
 #' @details
 #' The `sessions` tibble can carry a `StateOfCharge` column, the State-of-Charge
@@ -252,7 +266,8 @@ smart_v2g <- function(
   soc_min = 20,
   soc_max = 100,
   soc_final_min = soc_max,
-  cycle_cost = 0
+  cycle_cost = 0,
+  minimize_grid_congestion = c("volume", "peak")
 ) {
   if (show_progress) {
     cli::cli_h1("Set up (V2G)")
@@ -286,6 +301,9 @@ smart_v2g <- function(
   check_soc_max(soc_max, soc_min, full = 100)
   check_soc_final_min(soc_final_min, soc_min, soc_max)
   check_cycle_cost(cycle_cost)
+  minimize_grid_congestion <- optimization_check_grid_congestion(
+    minimize_grid_congestion
+  )
   sessions <- set_v2g_arrival(sessions, soc_final_min)
   sessions <- set_state_of_charge(sessions, full = 100)
   # The arguments and the `StateOfCharge` column are in %, as in
@@ -438,7 +456,8 @@ smart_v2g <- function(
     discharge_eff,
     soc_final_min,
     cycle_cost,
-    soc_max
+    soc_max,
+    minimize_grid_congestion
   )
 
   if (show_progress) {
@@ -560,6 +579,8 @@ smart_v2g <- function(
 #' @param cycle_cost numeric, cost of one full battery cycle, counted by the
 #'   cost and combined objectives per kWh discharged as `cycle_cost /
 #'   BatteryCapacity`. See [smart_v2g()].
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"`, passed to
+#'   the cost and combined objectives. See [smart_v2g()].
 #'
 #' @keywords internal
 #'
@@ -573,7 +594,8 @@ get_setpoints_v2g <- function(
   discharge_eff = 1,
   soc_final_min = soc_max,
   cycle_cost = 0,
-  soc_max = 1
+  soc_max = 1,
+  minimize_grid_congestion = "volume"
 ) {
   if (nrow(sessions_window) == 0) {
     return(sessions_window)
@@ -771,7 +793,8 @@ get_setpoints_v2g <- function(
             discharge_eff = discharge_eff_prof,
             discharge_cost = discharge_cost,
             cumsum_target = cumsum_target,
-            headroom = headroom
+            headroom = headroom,
+            minimize_grid_congestion = minimize_grid_congestion
           )
         } else if (opt_objective == "capacity") {
           O <- capacity_v2g_window(
@@ -816,7 +839,8 @@ get_setpoints_v2g <- function(
             discharge_eff = discharge_eff_prof,
             discharge_cost = discharge_cost,
             cumsum_target = cumsum_target,
-            headroom = headroom
+            headroom = headroom,
+            minimize_grid_congestion = minimize_grid_congestion
           )
         } else {
           stop("Error: `opt_objective` not valid")
@@ -856,7 +880,8 @@ get_setpoints_v2g_parallel <- function(
   discharge_eff = 1,
   soc_final_min = soc_max,
   cycle_cost = 0,
-  soc_max = 1
+  soc_max = 1,
+  minimize_grid_congestion = "volume"
 ) {
   reset_message_once()
 
@@ -872,7 +897,8 @@ get_setpoints_v2g_parallel <- function(
       discharge_eff = discharge_eff,
       soc_final_min = soc_final_min,
       cycle_cost = cycle_cost,
-      soc_max = soc_max
+      soc_max = soc_max,
+      minimize_grid_congestion = minimize_grid_congestion
     )
   )
 }
@@ -1316,6 +1342,8 @@ demand_grid_v2g_window <- function(
 #'   spread covers the losses (see `solve_optimization_window_v2g()`).
 #' @param discharge_cost numeric, cost per kWh discharged to the grid
 #'   (default 0), on top of the tie-break price.
+#' @param minimize_grid_congestion character, `"volume"` or `"peak"` (see
+#'   [smart_v2g()])
 #' @inheritParams demand_grid_v2g_window
 #'
 #' @return numeric vector, the optimized load
@@ -1341,7 +1369,8 @@ demand_cost_v2g_window <- function(
   discharge_eff = 1,
   discharge_cost = 0,
   cumsum_target = NULL,
-  headroom = NULL
+  headroom = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   time_slots <- length(LF)
   PI <- rep_len(as.numeric(PI), time_slots)
@@ -1384,7 +1413,8 @@ demand_cost_v2g_window <- function(
     discharge_eff = discharge_eff,
     cumsum_target = cumsum_target,
     headroom = headroom,
-    headroom_tiebreak = tiebreak
+    headroom_tiebreak = tiebreak,
+    minimize_grid_congestion = minimize_grid_congestion
   )
 }
 
@@ -1433,7 +1463,8 @@ demand_combined_v2g_window <- function(
   discharge_eff = 1,
   discharge_cost = 0,
   cumsum_target = NULL,
-  headroom = NULL
+  headroom = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   time_slots <- length(LF)
   PI <- rep_len(as.numeric(PI), time_slots)
@@ -1481,7 +1512,8 @@ demand_combined_v2g_window <- function(
     discharge_eff = discharge_eff,
     cumsum_target = cumsum_target,
     headroom = headroom,
-    headroom_tiebreak = (1 - w) * v2g_discharge_tiebreak(c(PI, PE, PTD, PTU))
+    headroom_tiebreak = (1 - w) * v2g_discharge_tiebreak(c(PI, PE, PTD, PTU)),
+    minimize_grid_congestion = minimize_grid_congestion
   )
 }
 
@@ -1561,7 +1593,8 @@ solve_optimization_window_v2g <- function(
   cumsum_target = NULL,
   headroom = NULL,
   headroom_tiebreak = 0,
-  plan = NULL
+  plan = NULL,
+  minimize_grid_congestion = "volume"
 ) {
   G <- round(G, 2)
   LF <- round(LF, 2)
@@ -1610,7 +1643,8 @@ solve_optimization_window_v2g <- function(
         cumsum_target = cumsum_target,
         headroom = headroom,
         headroom_tiebreak = headroom_tiebreak,
-        plan = plan
+        plan = plan,
+        minimize_grid_congestion = minimize_grid_congestion
       )
     }
     O_lossless <- solve_pass(1, NULL, NULL)
@@ -1659,7 +1693,8 @@ solve_optimization_window_v2g <- function(
     energy_ceiling = energy_ub,
     cumsum_lb = cumsum_min,
     headroom_cumsum = NULL,
-    q_solve = q
+    q_solve = q,
+    least_congestion = FALSE
   ) {
     bounds <- get_bounds_v2g(
       time_slots,
@@ -1695,6 +1730,29 @@ solve_optimization_window_v2g <- function(
       bounds$lb_O[!discharge_slots] <- pmax(bounds$lb_O[!discharge_slots], 0)
     }
 
+    # The departure deadlines never ask for more than the energy row: both
+    # are rounded separately and must not contradict each other.
+    bounds$lb_cumsum <- pmin(bounds$lb_cumsum, energy_floor)
+
+    if (least_congestion) {
+      bounds <- v2g_least_congestion(
+        bounds,
+        net0 = LS - G,
+        import_capacity = import_capacity,
+        export_capacity = export_capacity,
+        import_cap = import_cap,
+        export_cap = export_cap,
+        energy_floor = energy_floor,
+        energy_ceiling = energy_ceiling,
+        keep_energy = energy_floor < LF_energy
+      )
+      if (is.null(bounds)) {
+        return(list(result = list(status_message = "Infeasible"), x = NULL))
+      }
+      energy_floor <- bounds$lb_energy
+      energy_ceiling <- bounds$ub_energy
+    }
+
     if (has_grid_flows) {
       return(solve_grid_flows_v2g(
         bounds,
@@ -1703,7 +1761,8 @@ solve_optimization_window_v2g <- function(
         P,
         q_solve,
         energy_floor,
-        energy_ceiling
+        energy_ceiling,
+        rho = if (least_congestion) optimization_congestion_rho()
       ))
     }
 
@@ -1713,9 +1772,7 @@ solve_optimization_window_v2g <- function(
       bounds$Amat_energy
     )
     A <- Matrix::Matrix(do.call(rbind, constraint_mats), sparse = TRUE)
-    # The departure deadlines never ask for more than the energy row: both
-    # are rounded separately and must not contradict each other.
-    l_vec <- c(bounds$lb_O, pmin(bounds$lb_cumsum, energy_floor), energy_floor)
+    l_vec <- c(bounds$lb_O, bounds$lb_cumsum, energy_floor)
     u_vec <- c(bounds$ub_O, bounds$ub_cumsum, energy_ceiling)
 
     solve_osqp(
@@ -1783,6 +1840,12 @@ solve_optimization_window_v2g <- function(
   #      discharge into a peak where their objective gains.
   #   4. Energy dropped as far as those caps force, without headroom: a
   #      session gives up energy only where its own charge does not fit.
+  # With `minimize_grid_congestion = "peak"`, a plan priced on the grid flows
+  # goes from 2 to the caps of 3 (2p) and then of 4 (4p), and leaves the least
+  # energy above the capacities, with the lowest highest step, before its
+  # objective. The departure levels come first: 4p only drops energy that 3
+  # has no room for, and before the congestion is looked at. 2b to 4 stay
+  # behind them for a window the solver could not finish.
   # A second pass of the discharge losses solves the plan of the first one
   # only (`plan`), and returns NULL when it does not solve.
   if (!is.null(cumsum_target)) {
@@ -1802,7 +1865,8 @@ solve_optimization_window_v2g <- function(
           energy_ceiling = LF_energy + headroom_cumsum[time_slots],
           cumsum_lb = cumsum_target,
           headroom_cumsum = headroom_cumsum,
-          q_solve = q_on_target
+          q_solve = q_on_target,
+          least_congestion = isTRUE(plan$least_congestion)
         )
       } else {
         solve_with_caps(
@@ -1810,7 +1874,13 @@ solve_optimization_window_v2g <- function(
           plan$export_cap,
           energy_floor = energy_lb,
           energy_ceiling = energy_ub,
-          q_solve = rewarded_q(plan$import_cap, plan$export_cap)
+          # The plan of the least congestion fixes the energy itself
+          q_solve = if (isTRUE(plan$least_congestion)) {
+            q
+          } else {
+            rewarded_q(plan$import_cap, plan$export_cap)
+          },
+          least_congestion = isTRUE(plan$least_congestion)
         )
       }
       if (demand_highs_is_optimal(O$result)) {
@@ -1837,6 +1907,30 @@ solve_optimization_window_v2g <- function(
     }
     import_own <- pmax(import_capacity, LS - G) + tol
     export_own <- pmax(export_capacity, G - LS - LF) + tol
+    energy_message <- "\u26A0\uFE0F V2G optimisation warning: the grid capacities cannot fit the energy of every session in some windows. Those sessions leave below their departure level, as little as the capacities allow."
+    if (
+      has_grid_flows &&
+        minimize_grid_congestion == "peak" &&
+        any(import_own > import_capacity + 2 * tol |
+          export_own > export_capacity + 2 * tol)
+    ) {
+      plans <- c(plans, list(
+        list(
+          on_target = TRUE,
+          import_cap = import_own,
+          export_cap = export_own,
+          least_congestion = TRUE,
+          message = "\u26A0\uFE0F V2G optimisation warning: the grid capacity cannot be met in some windows. Leaving the least energy above it there, with the lowest highest step."
+        ),
+        list(
+          on_target = FALSE,
+          import_cap = import_own,
+          export_cap = export_own,
+          least_congestion = TRUE,
+          message = energy_message
+        )
+      ))
+    }
     for (plan in plans) {
       O <- planned(plan)
       if (!is.null(O)) {
@@ -1893,7 +1987,7 @@ solve_optimization_window_v2g <- function(
         on_target = FALSE,
         import_cap = import_own,
         export_cap = export_own,
-        message = "\u26A0\uFE0F V2G optimisation warning: the grid capacities cannot fit the energy of every session in some windows. Those sessions leave below their departure level, as little as the capacities allow."
+        message = energy_message
       )
     )
     for (plan in plans) {
@@ -2008,6 +2102,101 @@ solve_optimization_window_v2g <- function(
 }
 
 
+#' Bounds of a V2G window held at its least grid congestion
+#'
+#' Tightens the output of `get_bounds_v2g()` to the plans with the most energy
+#' within `[energy_floor, energy_ceiling]` (with `keep_energy`), then the least energy above the grid capacities, then the
+#' lowest highest step (see [optimization_least_congestion()]).
+#'
+#' @param bounds list, output of `get_bounds_v2g()` for the caps `import_cap`
+#'   and `export_cap`
+#' @param net0 numeric vector, net flow without the vehicles (kW)
+#' @param import_capacity,export_capacity numeric vectors, the capacities
+#' @param import_cap,export_cap numeric vectors, what each slot may reach
+#' @param energy_floor,energy_ceiling numeric, energy range of the window
+#' @param keep_energy logical, whether to fix the energy at its most first
+#'
+#' @return `bounds` with its `lb_O`, `ub_O`, `lb_cumsum`, `ub_cumsum`,
+#'   `lb_energy` and `ub_energy` tightened, or `NULL` without a solution
+#' @keywords internal
+#'
+v2g_least_congestion <- function(
+  bounds,
+  net0,
+  import_capacity,
+  export_capacity,
+  import_cap,
+  export_cap,
+  energy_floor,
+  energy_ceiling,
+  keep_energy
+) {
+  time_slots <- length(net0)
+  rows <- seq_len(time_slots)
+  if (any(bounds$lb_O > bounds$ub_O)) {
+    return(NULL)
+  }
+  A <- rbind(bounds$Amat_cumsum, bounds$Amat_energy)
+  lhs <- round(c(bounds$lb_cumsum, energy_floor), 2)
+  rhs <- round(c(bounds$ub_cumsum, energy_ceiling), 2)
+
+  if (keep_energy) {
+    most <- highs::highs_solve(
+      L = as.numeric(bounds$Amat_energy),
+      lower = bounds$lb_O,
+      upper = bounds$ub_O,
+      A = A,
+      lhs = lhs,
+      rhs = rhs,
+      maximum = TRUE,
+      control = optimization_highs_options()
+    )
+    if (!identical(most$status_message, "Optimal")) {
+      return(NULL)
+    }
+    lhs[time_slots + 1] <- max(
+      energy_floor,
+      most$objective_value - optimization_solution_tolerance()
+    )
+  }
+
+  # A slot misses its capacity only where its cap was raised for it, by more
+  # than the tolerance the caps carry.
+  slack <- function(cap, capacity) {
+    excess <- rep_len(cap, time_slots) - rep_len(capacity, time_slots)
+    ifelse(
+      is.finite(excess) & excess > 2 * optimization_solution_tolerance(),
+      excess,
+      0
+    )
+  }
+  least <- optimization_least_congestion(
+    A = A,
+    lhs = lhs,
+    rhs = rhs,
+    lower = bounds$lb_O,
+    upper = bounds$ub_O,
+    net0 = net0,
+    import_capacity = import_capacity,
+    export_capacity = export_capacity,
+    import_slack = slack(import_cap, import_capacity),
+    export_slack = slack(export_cap, export_capacity)
+  )
+  if (is.null(least)) {
+    return(NULL)
+  }
+  # Outwards: solve_grid_flows_v2g() rounds its bounds to 2 decimals, and a
+  # highest step rounded down would leave no plan under it.
+  bounds$lb_O <- floor(least$lower * 100 + 1e-6) / 100
+  bounds$ub_O <- ceiling(least$upper * 100 - 1e-6) / 100
+  bounds$lb_cumsum <- least$lhs[rows]
+  bounds$ub_cumsum <- least$rhs[rows]
+  bounds$lb_energy <- least$lhs[time_slots + 1]
+  bounds$ub_energy <- least$rhs[time_slots + 1]
+  bounds
+}
+
+
 #' Solve a V2G window priced on its grid flows
 #'
 #' Builds the problem of `demand_cost_v2g_window()` and
@@ -2028,6 +2217,7 @@ solve_optimization_window_v2g <- function(
 #' @param P numeric matrix or `NULL`, normalised quadratic term.
 #' @param q numeric vector, linear term.
 #' @param energy_floor,energy_ceiling numeric, energy range of the window.
+#' @param rho numeric or `NULL`, initial OSQP step (see `solve_osqp()`).
 #'
 #' @return list with `result` (its `status_message`) and `x`
 #' @keywords internal
@@ -2039,7 +2229,8 @@ solve_grid_flows_v2g <- function(
   P,
   q,
   energy_floor,
-  energy_ceiling
+  energy_ceiling,
+  rho = NULL
 ) {
   time_slots <- length(G)
   n_blocks <- length(q) %/% time_slots
@@ -2069,8 +2260,7 @@ solve_grid_flows_v2g <- function(
     rep(0, time_slots),
     rep(0, time_slots),
     G - LS,
-    # The departure deadlines never ask for more than the energy row.
-    pmin(bounds$lb_cumsum, energy_floor),
+    bounds$lb_cumsum,
     energy_floor
   )
   ub <- c(
@@ -2112,6 +2302,7 @@ solve_grid_flows_v2g <- function(
     P = P,
     q = q,
     has_grid_flows = TRUE,
+    rho = rho,
     # HiGHS's default relative gap (1e-4) is measured against the whole
     # window's cost, the site's fixed import included, and lets a round trip
     # that earns nothing through (a discharge and its recharge at a flat

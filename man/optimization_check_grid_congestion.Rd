@@ -14,8 +14,8 @@ the chosen value
 }
 \description{
 Checks the \code{minimize_grid_congestion} argument of
-\code{\link[=add_battery_optimization]{add_battery_optimization()}} and \code{\link[=add_tank_optimization]{add_tank_optimization()}}: \code{"volume"}
-(the default) prices the kWh above the grid capacity only, \code{"peak"} adds
-the window's highest congestion step on top.
+\code{\link[=add_battery_optimization]{add_battery_optimization()}}, \code{\link[=add_tank_optimization]{add_tank_optimization()}},
+\code{\link[=optimize_demand]{optimize_demand()}}, \code{\link[=smart_charging]{smart_charging()}} and \code{\link[=smart_v2g]{smart_v2g()}}. \code{"volume"} is the default of
+them all; what \code{"peak"} adds is documented in each.
 }
 \keyword{internal}

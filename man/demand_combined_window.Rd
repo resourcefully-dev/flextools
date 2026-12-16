@@ -20,7 +20,8 @@ demand_combined_window(
   w,
   lambda,
   energy_ratio = c(1, 1),
-  cumsum_min = NULL
+  cumsum_min = NULL,
+  minimize_grid_congestion = "volume"
 )
 }
 \arguments{
@@ -62,6 +63,10 @@ load at each slot (in the units of \code{LF}): the energy owed to the sessions
 that have departed by then (see \code{get_flex_envelope()}). Only applies to
 \code{direction = "forward"}, and is capped at \code{cumsum(LF)} so the original
 profile stays feasible.}
+
+\item{minimize_grid_congestion}{character, \code{"volume"} or \code{"peak"}: how a
+window that cannot meet its grid capacities is solved, for the objectives
+priced on the grid flows (see \code{\link[=optimize_demand]{optimize_demand()}}).}
 }
 \value{
 numeric vector

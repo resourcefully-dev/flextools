@@ -14,7 +14,8 @@ get_setpoints_v2g(
   discharge_eff = 1,
   soc_final_min = soc_max,
   cycle_cost = 0,
-  soc_max = 1
+  soc_max = 1,
+  minimize_grid_congestion = "volume"
 )
 }
 \arguments{
@@ -31,6 +32,9 @@ ceiling, as fractions: the headroom of each session (see
 
 \item{cycle_cost}{numeric, cost of one full battery cycle, counted by the
 cost and combined objectives per kWh discharged as \code{cycle_cost / BatteryCapacity}. See \code{\link[=smart_v2g]{smart_v2g()}}.}
+
+\item{minimize_grid_congestion}{character, \code{"volume"} or \code{"peak"}, passed to
+the cost and combined objectives. See \code{\link[=smart_v2g]{smart_v2g()}}.}
 }
 \description{
 The setpoint plans charge and discharge within the physical envelope of the

@@ -4,7 +4,16 @@
 \alias{solve_grid_flows_v2g}
 \title{Solve a V2G window priced on its grid flows}
 \usage{
-solve_grid_flows_v2g(bounds, G, LS, P, q, energy_floor, energy_ceiling)
+solve_grid_flows_v2g(
+  bounds,
+  G,
+  LS,
+  P,
+  q,
+  energy_floor,
+  energy_ceiling,
+  rho = NULL
+)
 }
 \arguments{
 \item{bounds}{list, output of \code{get_bounds_v2g()}.}
@@ -16,6 +25,8 @@ solve_grid_flows_v2g(bounds, G, LS, P, q, energy_floor, energy_ceiling)
 \item{q}{numeric vector, linear term.}
 
 \item{energy_floor, energy_ceiling}{numeric, energy range of the window.}
+
+\item{rho}{numeric or \code{NULL}, initial OSQP step (see \code{solve_osqp()}).}
 }
 \value{
 list with \code{result} (its \code{status_message}) and \code{x}

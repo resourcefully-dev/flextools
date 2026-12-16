@@ -394,9 +394,9 @@ optimization_concentrate_slack <- function(
 #' What to minimise of unavoidable grid congestion
 #'
 #' Checks the `minimize_grid_congestion` argument of
-#' [add_battery_optimization()] and [add_tank_optimization()]: `"volume"`
-#' (the default) prices the kWh above the grid capacity only, `"peak"` adds
-#' the window's highest congestion step on top.
+#' [add_battery_optimization()], [add_tank_optimization()],
+#' [optimize_demand()], [smart_charging()] and [smart_v2g()]. `"volume"` is the default of
+#' them all; what `"peak"` adds is documented in each.
 #'
 #' @param minimize_grid_congestion character, `"volume"` or `"peak"`
 #'
@@ -494,6 +494,206 @@ optimization_peak_rows <- function(slack_idx, slack_max, nv) {
 }
 
 
+#' Hold a window at the least grid congestion it can be left with
+#'
+#' The order of `minimize_grid_congestion = "peak"` at a grid capacity the
+#' window cannot meet, as a sequence of LPs on the flexible power `x`:
+#'
+#' 1. the least congestion volume, the sum over the slots of the net flow above
+#'    the capacity;
+#' 2. of those schedules, the lowest highest step, one per direction;
+#' 3. of those, with `energy`, the most energy.
+#'
+#' It returns the bounds on `x` that only such schedules satisfy, and the
+#' caller solves its own objective within them. Nothing is priced, so no weight
+#' has to dominate the objective whatever its prices, the window's length or
+#' the number of slots at the highest step, and the final problem has no
+#' variable or row more than without congestion.
+#'
+#' The schedules of least volume are described with the duals `y` of the first
+#' LP (complementary slackness: every optimum meets with equality each bound
+#' and row whose dual is not 0). With `s` the congestion of a slot, a price of
+#' 1 and the row `x - s <= limit`, the dual is between 0 and 1: below 1, `s` is
+#' 0 in every optimum and the capacity is hard; above 0, the row is tight, so
+#' the net flow is at the capacity or above it.
+#'
+#' Only the slots with a slack above 0 may miss their capacity. `lower` and
+#' `upper` must keep the others within theirs, and admit `capacity + slack` in
+#' these.
+#'
+#' @param A,lhs,rhs matrix and numeric vectors, the constraints on `x`
+#' @param lower,upper numeric vectors, the box of `x`
+#' @param net0 numeric vector, net flow without `x` (kW)
+#' @param import_capacity,export_capacity numeric vectors, capacities of the
+#'   net flow `net0 + x` and of its opposite
+#' @param import_slack,export_slack numeric vectors, how far each slot may miss
+#'   them (see [optimization_slack_ceiling()])
+#' @param energy numeric vector or `NULL`, the energy each unit of `x` carries,
+#'   when the window may carry less than all of it
+#'
+#' @return list with the new `lower`, `upper`, `lhs` and `rhs`, and `energy`,
+#'   the least energy to carry (`NULL` without `energy`). `NULL` when no slot
+#'   may miss its capacity or an LP has no solution.
+#' @keywords internal
+#'
+optimization_least_congestion <- function(
+  A,
+  lhs,
+  rhs,
+  lower,
+  upper,
+  net0,
+  import_capacity,
+  export_capacity,
+  import_slack,
+  export_slack,
+  energy = NULL
+) {
+  n <- length(net0)
+  over_import <- which(import_slack > 0)
+  over_export <- which(export_slack > 0)
+  slot <- c(over_import, over_export)
+  n_slack <- length(slot)
+  if (n_slack == 0) {
+    return(NULL)
+  }
+  # One row per slot and direction that may miss: `sign * x - s <= limit`
+  direction <- rep(1:2, c(length(over_import), length(over_export)))
+  sign <- c(1, -1)[direction]
+  limit <- c(
+    rep_len(import_capacity, n)[over_import] - net0[over_import],
+    rep_len(export_capacity, n)[over_export] + net0[over_export]
+  )
+  A <- Matrix::Matrix(A, sparse = TRUE)
+  nr <- nrow(A)
+  capacity_rows <- nr + seq_len(n_slack)
+
+  # Minimises `L` over [x, extra], with `extra` in the capacity rows through
+  # the matrix `extra_cols`
+  solve_lp <- function(L, extra_cols, extra_upper) {
+    n_extra <- ncol(extra_cols)
+    result <- highs::highs_solve(
+      L = L,
+      lower = c(lower, rep(0, n_extra)),
+      upper = c(upper, extra_upper),
+      A = rbind(
+        cbind(A, Matrix::Matrix(0, nr, n_extra, sparse = TRUE)),
+        cbind(
+          Matrix::sparseMatrix(
+            i = seq_len(n_slack),
+            j = slot,
+            x = sign,
+            dims = c(n_slack, n)
+          ),
+          extra_cols
+        )
+      ),
+      lhs = c(lhs, rep(-Inf, n_slack)),
+      rhs = c(rhs, limit),
+      control = optimization_highs_options()
+    )
+    if (
+      identical(result$status_message, "Optimal") &&
+        !is.null(result$primal_solution)
+    ) {
+      result
+    }
+  }
+
+  # 1. The volume
+  volume <- solve_lp(
+    rep(c(0, 1), c(n, n_slack)),
+    -Matrix::Diagonal(n_slack),
+    c(import_slack[over_import], export_slack[over_export])
+  )
+  if (is.null(volume)) {
+    return(NULL)
+  }
+  # HiGHS's duals are positive at a lower bound and negative at an upper one
+  col_dual <- volume$solver_msg$col_dual[seq_len(n)]
+  row_dual <- volume$solver_msg$row_dual
+  price <- -row_dual[capacity_rows]
+  row_dual <- row_dual[seq_len(nr)]
+  nonzero <- 1e-6
+  upper <- ifelse(col_dual > nonzero, lower, upper)
+  lower <- ifelse(col_dual < -nonzero, upper, lower)
+  rhs <- ifelse(row_dual > nonzero, lhs, rhs)
+  lhs <- ifelse(row_dual < -nonzero, rhs, lhs)
+  # The least and the most `sign * x` each slot may reach
+  at_least <- ifelse(price > nonzero, limit, -Inf)
+  at_most <- ifelse(
+    price < 1 - nonzero,
+    limit,
+    limit + c(import_slack[over_import], export_slack[over_export])
+  )
+  tighten <- function(at_least, at_most) {
+    imports <- direction == 1
+    i <- slot[imports]
+    e <- slot[!imports]
+    lower[i] <<- pmax(lower[i], pmin(at_least[imports], upper[i]))
+    upper[i] <<- pmax(pmin(upper[i], at_most[imports]), lower[i])
+    upper[e] <<- pmin(upper[e], pmax(-at_least[!imports], lower[e]))
+    lower[e] <<- pmin(pmax(lower[e], -at_most[!imports]), upper[e])
+  }
+  tighten(at_least, at_most)
+
+  # 2. The highest step: X = [x, z], one z per direction
+  directions <- unique(direction)
+  highest <- solve_lp(
+    rep(c(0, 1), c(n, length(directions))),
+    -Matrix::sparseMatrix(
+      i = seq_len(n_slack),
+      j = match(direction, directions),
+      x = 1,
+      dims = c(n_slack, length(directions))
+    ),
+    rep(Inf, length(directions))
+  )
+  if (is.null(highest)) {
+    return(NULL)
+  }
+  z <- highest$primal_solution[n + match(direction, directions)]
+  tol <- optimization_solution_tolerance()
+  tighten(rep(-Inf, n_slack), limit + pmax(z, 0) + tol)
+
+  bounds <- list(lower = lower, upper = upper, lhs = lhs, rhs = rhs)
+
+  # 3. The energy, within the bounds of 1 and 2
+  if (!is.null(energy)) {
+    kept <- highs::highs_solve(
+      L = energy,
+      lower = lower,
+      upper = upper,
+      A = A,
+      lhs = lhs,
+      rhs = rhs,
+      maximum = TRUE,
+      control = optimization_highs_options()
+    )
+    if (!identical(kept$status_message, "Optimal")) {
+      return(NULL)
+    }
+    bounds$energy <- kept$objective_value - tol
+  }
+  bounds
+}
+
+
+#' Initial OSQP step size of a problem held at its least congestion
+#'
+#' The bounds of [optimization_least_congestion()] leave many slots a single
+#' value, and from OSQP's default step (0.1) about one window in ten ran to the
+#' iteration limit. From this one 60 random windows of 96 slots took 4475
+#' iterations at most.
+#'
+#' @return numeric scalar
+#' @keywords internal
+#'
+optimization_congestion_rho <- function() {
+  0.01
+}
+
+
 optimization_objective_tolerance <- function() {
   1e-8
 }
@@ -535,8 +735,9 @@ optimization_highs_options <- function(
 
 
 # `adaptive_rho = FALSE` fixes OSQP's step size `rho` at its initial value
-# instead of adapting it as the iterations go
-solve_osqp <- function(P, q, A, lb, ub, adaptive_rho = TRUE) {
+# instead of adapting it as the iterations go. `rho` sets that initial value
+# (OSQP's own, 0.1, when `NULL`).
+solve_osqp <- function(P, q, A, lb, ub, adaptive_rho = TRUE, rho = NULL) {
   settings <- list(
     verbose = FALSE,
     eps_abs = 1e-6,
@@ -546,6 +747,9 @@ solve_osqp <- function(P, q, A, lb, ub, adaptive_rho = TRUE) {
   )
   if (!adaptive_rho) {
     settings$adaptive_rho <- 0L
+  }
+  if (!is.null(rho)) {
+    settings$rho <- rho
   }
   osqp_result <- tryCatch(
     {

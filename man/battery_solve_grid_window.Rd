@@ -16,7 +16,9 @@ battery_solve_grid_window(
   import_capacity,
   export_capacity,
   P,
-  q
+  q,
+  minimize_grid_congestion = "volume",
+  SOCref = SOCini
 )
 }
 \arguments{
@@ -43,6 +45,12 @@ battery_solve_grid_window(
 \item{P}{numeric matrix, quadratic objective term}
 
 \item{q}{numeric vector, linear objective term}
+
+\item{minimize_grid_congestion}{character, \code{"volume"} or \code{"peak"} (see
+\code{\link[=add_battery_optimization]{add_battery_optimization()}})}
+
+\item{SOCref}{numeric, State-of-Charge (\%) the window returns to with
+\code{"peak"}. With \code{"volume"} it ends at \code{SOCini}.}
 }
 \value{
 numeric vector

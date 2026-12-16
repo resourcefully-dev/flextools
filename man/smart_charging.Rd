@@ -19,7 +19,8 @@ smart_charging(
   include_log = FALSE,
   show_progress = FALSE,
   lambda = 0,
-  allow_interruptions = FALSE
+  allow_interruptions = FALSE,
+  minimize_grid_congestion = c("volume", "peak")
 )
 }
 \arguments{
@@ -101,7 +102,8 @@ scheduler never curtails, postpones or interrupts a session below it, and the
 setpoint optimization may drop energy down to it - and no further - when the
 grid capacity cannot fit \code{energy_max}. When even this minimum does not fit,
 the grid capacity is relaxed only as far as the minimum-energy profile needs,
-so the minimum is delivered at the expense of the capacity.}
+so the minimum is delivered at the expense of the capacity (see
+\code{minimize_grid_congestion} for what the cost then does).}
 
 \item{energy_max}{numeric, maximum allowed ratio (between 0 and 1) of required energy.
 Every session charges at most this share of the energy it requires, and the
@@ -139,6 +141,24 @@ session's last charging slot (the tail of its charge). An 11 kW session of
 charges 0 kW there and 11 kW after, where with \code{FALSE} it charges 4 kW
 there. With \code{\link[=schedule_sessions]{schedule_sessions()}} and a setpoint given directly, there is
 no capacity and the sessions stop down to the setpoint.}
+
+\item{minimize_grid_congestion}{character, how the \code{"cost"} and combined
+setpoints treat a grid capacity a window cannot meet, as in
+\code{\link[=optimize_demand]{optimize_demand()}}:
+\itemize{
+\item \code{"volume"} (default): the profile is planned at \code{energy_min} and each
+capacity raised to what that needs, also where only the rest of the site
+is above it, and the price decides alone up to there. The results of
+flextools 1.28.1.
+\item \code{"peak"}: the fewest kWh above the capacities first, then the lowest
+highest step, then as much energy as fits (up to \code{energy_max}), then the
+objective. Energy is dropped, down to \code{energy_min} and no further, only
+where that leaves fewer kWh above a capacity: cars next to a building
+that breaks it alone keep their energy if they can charge at another
+time. A weight of 0 or 1 is the \code{"cost"} or \code{"grid"} objective.
+}
+
+\code{"grid"}, \code{"capacity"} and \code{"none"} give the same result with either.}
 }
 \value{
 a list with three elements:

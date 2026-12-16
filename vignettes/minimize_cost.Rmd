@@ -113,7 +113,15 @@ $$
 
 Because there is no binary variable on this path, the solver may in principle return a small simultaneous import and export in the same slot. Since only the net flow $I_t - E_t$ is physically meaningful and it is preserved, the reported profiles are collapsed to a single direction per slot afterwards. If a strict per-slot exclusivity guarantee is required, use the default `lambda = 0`.
 
-**Infeasible windows.** The same minimal grid capacity relaxation described in the [net power article](https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#demand-optimization) applies here, falling back to the original profile $LF$ if the solver still fails.
+**Infeasible windows.** The same minimal grid capacity relaxation described in the [net power article](https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#demand-optimization) applies here, falling back to the original profile $LF$ if the solver still fails. The relaxed limits are all that is left of the capacity there: up to them the price decides alone, and load may stay above the capacity where it could have come down.
+
+`optimize_demand(minimize_grid_congestion = "peak")` keeps the capacities in such a window, in this order:
+
+1. **The volume.** With $s^I_t,\, s^E_t \ge 0$ the net flow above each capacity, bounded by what the original profile already has above it, the least $\sum_t (s^I_t + s^E_t)$.
+2. **The highest step.** Among those schedules, the least $z^I + z^E$ with $s^I_t \le z^I$ and $s^E_t \le z^E$.
+3. **The objective**, among the schedules that reach both.
+
+The first two are linear problems solved before the objective. The duals of the first one tell which slots are at, above or below their capacity in *every* schedule of least volume, so the order enters the final problem as plain bounds on $O_t$: it has no penalty to weigh against the prices and no more variables than any other window. `smart_charging()` takes the same argument, and adds the energy delivered between 2 and 3 when `energy_min` is below `energy_max`.
 
 
 # Battery optimization
@@ -224,12 +232,12 @@ $z^I$ is the window's highest congestion step on the import side. Lowering it by
 Use it where the height of the congestion matters more than its duration, such as the thermal limit of a transformer. What it costs:
 
 * **Solve time**: one variable and one row per slot that may be congested, and only in windows that have one. Over a year at 15 minutes it does not change the solve time, on the LP or on the MILP.
-* **Congested slots**: they go up, since every congested step ends a little over the capacity instead of some being cleared. This is the opposite of what the `"grid"` and combined objectives do, which *concentrate* the congestion on as few slots as possible (see `congestion_time` in `get_energy_kpis()`), and why `"peak"` is an option and not the default.
+* **Congested slots**: they go up, since every congested step ends a little over the capacity instead of some being cleared. This is the opposite of what the `"grid"` objective does by default, which is to *concentrate* the congestion on as few slots as possible (see `congestion_time` in `get_energy_kpis()`), and why `"peak"` is an option and not the default.
 * **Only the highest step of each window** is priced. A second, lower congestion episode in the same window is spread as with `"volume"` below that level.
 
 As an example, on a year at 15 minutes with a 400 kW import capacity, flat evening prices and an 800 kWh / 400 kW battery, `"peak"` brought the year's worst step above the capacity from 258 kW down to 206 kW and the mean of each day's worst step from 61 kW to 28 kW, with the same kWh above the capacity, the same solve time and an energy cost within 0.01 %, for about 42 % more slots over the capacity.
 
-`minimize_grid_congestion` is read by the `"cost"` objective only: the other objectives stop with an error on `"peak"`.
+`"grid"` accepts `"peak"` too, and decides the volume and the highest step before its own objective, as described for the [demand](#demand-optimization) above. So does a [weight between 0 and 1](https://resourcefully-dev.github.io/flextools/articles/combined_optimization.html#battery-optimization). `"capacity"` accepts it and gives the same result with either value.
 
 ## Solver paths
 

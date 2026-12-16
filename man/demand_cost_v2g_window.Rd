@@ -25,7 +25,8 @@ demand_cost_v2g_window(
   discharge_eff = 1,
   discharge_cost = 0,
   cumsum_target = NULL,
-  headroom = NULL
+  headroom = NULL,
+  minimize_grid_congestion = "volume"
 )
 }
 \arguments{
@@ -82,6 +83,9 @@ spread covers the losses (see \code{solve_optimization_window_v2g()}).}
 \item{cumsum_target, headroom}{numeric vectors or \code{NULL} (default): the
 departure deadlines with every session's energy due, and the cumulative
 headroom of the sessions. See \code{solve_optimization_window_v2g()}.}
+
+\item{minimize_grid_congestion}{character, \code{"volume"} or \code{"peak"} (see
+\code{\link[=smart_v2g]{smart_v2g()}})}
 }
 \value{
 numeric vector, the optimized load

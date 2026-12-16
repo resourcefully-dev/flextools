@@ -11,7 +11,8 @@ get_setpoints(
   opt_objective,
   lambda,
   energy_min = 1,
-  energy_max = 1
+  energy_max = 1,
+  minimize_grid_congestion = "volume"
 )
 }
 \arguments{
@@ -27,6 +28,9 @@ get_setpoints(
 
 \item{energy_min, energy_max}{numeric, minimum and maximum share (between 0
 and 1) of each profile's energy the setpoint must carry. See
+\code{\link[=smart_charging]{smart_charging()}}.}
+
+\item{minimize_grid_congestion}{character, \code{"volume"} or \code{"peak"}. See
 \code{\link[=smart_charging]{smart_charging()}}.}
 }
 \description{

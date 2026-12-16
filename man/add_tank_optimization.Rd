@@ -154,7 +154,8 @@ error. See \emph{Compressor first, backup heater second, unmet heat last}.}
 \value{
 numeric vector, the compressor's electric power (kW), one value per
 \code{opt_data} row, rounded to 2 decimals: the optimised power in optimised
-windows and \code{flexible} everywhere else, reduced where it would heat the
+windows (0 in those without heat demand, see \emph{Stores without heat
+demand}) and \code{flexible} everywhere else, reduced where it would heat the
 tank above \code{SOCmax}. Attributes:
 \itemize{
 \item \code{backup_kw}: numeric vector, one value per row, rounded to 2 decimals: the
@@ -261,6 +262,31 @@ Only the first
 \code{flex_window_hours = 24 * window_days} every slot is optimised. The slots
 past \code{flex_window_hours} run the \code{flexible} schedule, without backup.
 }
+\section{Stores without heat demand}{
+
+A tank is never charged when it has no heat to deliver. A store whose heat
+demand is 0 in every optimised slot of a window is \strong{idle} there: it is
+left out of the window's problem, with zero compressor power and zero
+backup, and its level only follows its standing loss (it stays put with
+\code{loss = 0}). That holds whatever the objective: an idle tank absorbs no PV
+surplus and no cheap or negative price, does not help to hold an export
+capacity, and is not heated to hold its comfort floor. The heat it loses
+from below \code{SOCmin} is then unmet heat, as defined above, and the next
+window with demand starts from that level and heats the tank back above its
+floor as soon as it can.
+
+With \code{stores}, the others are optimised as if the idle ones were not there,
+sharing \code{Pc} (and the slack of a soft import capacity) among themselves. A
+window where every store is idle is not solved at all, and reports no grid
+capacity missed. An idle store stays off too in a window the solver fails
+on; the slots past \code{flex_window_hours} run \code{flexible} as always.
+
+A store with a house is idle only where, besides, the house may not hold any
+heat in the window: no demand either in the \code{house_horizon_hours} after any
+of its slots. Otherwise the tank may have heat to deliver, to warm the house
+for the demand after the window, and it is optimised as any other.
+}
+
 \section{The house behind the tank}{
 
 With \code{Hcap} and \code{Hloss}, the building the tank heats is a second store

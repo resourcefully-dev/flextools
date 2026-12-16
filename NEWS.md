@@ -1,4 +1,22 @@
-# flextools (development version)
+# flextools 1.29.0
+
+* Change: `add_tank_optimization()` never charges a tank that has no heat to
+  deliver. A store whose heat demand is 0 in every slot of a window is left
+  out of that window's problem: no compressor power, no backup, and its level
+  only follows its standing loss. The other `stores` are optimised as if it
+  were not there, and a window with no store left is not solved. A store with
+  a house is left out only where the house may not hold heat for later demand
+  either (`house_horizon_hours`). A run with demand in every store and window
+  gives the results so far.
+* This fixes runs that stopped on such a window, or ran `flexible` there:
+  with a partly full tank, no demand and no surplus the optimum is no power
+  all day, and OSQP could stall on it, and on its soft retry ("the solver
+  failed on the window starting at ... (OSQP: maximum iterations reached)").
+* What changes in results: an idle tank no longer absorbs a PV surplus or a
+  negative price, nor helps to hold an export capacity, and it cools below
+  its `SOCmin` instead of being heated to hold it. The heat it loses from
+  below the floor is in `unmet_heat_kw`, and the next window with demand
+  first heats the tank back to its floor, as fast as it can.
 
 * New: `add_tank_optimization(gas_price = NULL)`, the price of a gas
   backup's heat in EUR per kWh of heat (the gas per kWh, its efficiency and

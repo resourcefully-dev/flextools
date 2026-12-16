@@ -1,5 +1,66 @@
-# flextools (development version)
+# flextools 1.29.0
 
+One order for every flexible component where a window cannot keep the net flow
+within `import_capacity` or `export_capacity`: first the fewest kWh above the
+capacity the flexibility allows, then the lowest highest step, and only then
+the objective. It is `minimize_grid_congestion = "peak"`, new in
+`optimize_demand()`, `smart_charging()` and `smart_v2g()`, and in
+`add_battery_optimization()` for more than the `"cost"` objective. The default
+is `"volume"` in all of them and gives the results of 1.28.1. The measures
+below are from one day at 15 minutes against a 100 kW limit the rest of the
+site breaks by up to 39.8 kW in the evening (102 kWh above it).
+
+* New: `optimize_demand(minimize_grid_congestion = "peak")`, for `"cost"` and
+  the weights between 0 and 1. By default a window that cannot meet a
+  capacity has it raised to what the original profile needs, and the price
+  decides alone up to there: with 40 kWh of flexible demand under flat evening
+  prices, `"cost"` left 135.8 kWh above the limit and its highest step at
+  49.8 kW, as without optimisation. With `"peak"` they are 127.0 kWh and
+  41.1 kW, the least that demand can reach. `"grid"` and `"capacity"` reach it
+  already and do not change.
+* New: `smart_charging(minimize_grid_congestion = "peak")`, the same for its
+  setpoints. With an hour of cheap energy at the limit, four cars under
+  `"cost"` charged 44 kWh above it; with `"peak"` they add nothing. With
+  `energy_min` below 1, energy is dropped only where that leaves fewer kWh
+  above a capacity. By default the whole window is planned at `energy_min`,
+  also where only the rest of the site breaks the limit: those cars charged 40
+  of their 80 kWh, and charge all 80 with `"peak"`. A weight of 0 or 1 is the
+  `"cost"` or `"grid"` objective with `"peak"`.
+* New: `smart_v2g(minimize_grid_congestion = "peak")`, for `"cost"` and the
+  weights between 0 and 1. By default the fleet holds the import at the lowest
+  level it can sustain all window long, and leaves the steps below it: with
+  one car from 17:00 and three from 19:30, 77.9 kWh stayed above the limit
+  under `"cost"`, and 38.0 in the setpoint with `"peak"`. The charging losses
+  count in that level too. By default they often do not fit the plan, and
+  cars with an `Efficiency` of 0.9 ran empty before the peak ended, with
+  30.9 kW above the limit; with `"peak"`, 12.2 kW for the same kWh. Every
+  session's departure level comes first, as before.
+* New: `add_battery_optimization(minimize_grid_congestion = "peak")` with
+  `"grid"`: the same kWh above the limit as by default, off the highest steps
+  instead of concentrated on as few slots as possible. A 40 kWh, 50 kW battery
+  left the 39.8 kW step as it was, and cuts it to 21.1 kW with `"peak"`.
+  `"capacity"` accepts `"peak"` and gives the same result with either value.
+* New: `add_battery_optimization(minimize_grid_congestion = "peak")` with a
+  weight between 0 and 1. By default, a battery on a weight is **idle for the
+  whole window** when the rest of the site is above a capacity in any slot: the
+  window has no solution. With `"peak"` it works there as under `"grid"`
+  (70.0 kWh and 21.1 kW instead of 102.0 and 39.8). On a year at 15 minutes it
+  left 5.1 kWh above the limit instead of 45.9, in 3.3 s instead of 5.6 s.
+* New: with `"peak"`, a battery on `"grid"` or a weight may end a window that
+  misses a capacity below (or, for an export, above) `SOCini`, and the next
+  windows return to it where their capacities allow, as under `"cost"` since
+  1.23.0. By default every window ends at `SOCini`, so a battery with no room
+  under the limit to charge back before its window ends does not discharge at
+  all: with windows from midnight it stayed idle through the evening above,
+  and leaves 70.0 kWh and 21.1 kW with `"peak"`. The capacities outrank the
+  return to `SOCini`, which outranks the objective.
+* The order is solved as a few small linear problems before the objective,
+  only in the windows that miss a capacity, with no penalty to weigh against
+  the prices. On a year at 15 minutes `optimize_demand()` took 7.3 s instead
+  of 6.3 under `"cost"` and about 10 s instead of 8 on a weight, the battery
+  2.6 s instead of 1.6 under `"grid"`, and `smart_charging()` and
+  `smart_v2g()`, which spend most of their time scheduling the sessions, up to
+  3 % more.
 * New: `add_tank_optimization(gas_price = NULL)`, the price of a gas
   backup's heat in EUR per kWh of heat (the gas per kWh, its efficiency and
   taxes included, worked out by the caller). Until now the gas backup (`Pg`)

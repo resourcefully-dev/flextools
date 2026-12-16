@@ -1,4 +1,4 @@
-# flextools (development version)
+# flextools 1.30.0
 
 One order for every flexible component where a window cannot keep the net flow
 within `import_capacity` or `export_capacity`: first the fewest kWh above the

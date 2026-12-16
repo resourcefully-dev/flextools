@@ -52,7 +52,13 @@ battery_solve_osqp <- function(P, q, A, lower, upper) {
 #' Constraints on the battery power `B` that only the schedules with the least
 #' congestion volume, and of those the lowest highest step, satisfy (see
 #' [optimization_least_congestion()]), and the solution of the objective within
-#' them. The caller describes the objective on `[B, extra]`.
+#' them.
+#'
+#' The window ends at the stored energy closest to `target` those schedules
+#' allow: the capacities outrank the return to the reference level, which
+#' outranks the objective, as under `"cost"` (see
+#' `battery_solve_cost_unified_window()`). A window without a slot that may miss
+#' its capacity only returns.
 #'
 #' @param net0 numeric vector, net flow without the battery (kW)
 #' @param lower,upper numeric vectors, the box of `B`, which admits each
@@ -63,6 +69,8 @@ battery_solve_osqp <- function(P, q, A, lower, upper) {
 #' @param P,q the objective on `B` alone
 #' @param PI,PE numeric vectors, prices of the import and the export, or `NULL`
 #'   for an objective on `B` alone
+#' @param target numeric, energy the window should add to the battery to end at
+#'   the reference level, 0 when it starts there
 #'
 #' @return numeric vector, or `NULL` when a problem has no solution
 #' @keywords internal
@@ -80,28 +88,61 @@ battery_solve_congested_window <- function(
   P,
   q,
   PI = NULL,
-  PE = NULL
+  PE = NULL,
+  target = 0
 ) {
   n <- length(net0)
   energy_rows <- rbind(
     triangulate_matrix(matrix(1, n, n), "l"),
     rep(1, n)
   )
-  least <- optimization_least_congestion(
-    A = energy_rows,
-    lhs = c(lb_cumsum, 0),
-    rhs = c(ub_cumsum, 0),
+  # The energy row is free until the return is decided; the limits of the
+  # stored energy bound it.
+  least <- list(
     lower = lower,
     upper = upper,
-    net0 = net0,
-    import_capacity = import_capacity,
-    export_capacity = export_capacity,
-    import_slack = import_slack,
-    export_slack = export_slack
+    lhs = c(lb_cumsum, -Inf),
+    rhs = c(ub_cumsum, Inf)
   )
-  if (is.null(least)) {
+  if (any(import_slack > 0) || any(export_slack > 0)) {
+    least <- optimization_least_congestion(
+      A = energy_rows,
+      lhs = least$lhs,
+      rhs = least$rhs,
+      lower = lower,
+      upper = upper,
+      net0 = net0,
+      import_capacity = import_capacity,
+      export_capacity = export_capacity,
+      import_slack = import_slack,
+      export_slack = export_slack
+    )
+    if (is.null(least)) {
+      return(NULL)
+    }
+  }
+
+  # The return: X = [B, short, over], sum(B) + short - over = target
+  back <- highs::highs_solve(
+    L = c(rep(0, n), 1, 1),
+    lower = c(least$lower, 0, 0),
+    upper = c(least$upper, Inf, Inf),
+    A = rbind(
+      cbind(energy_rows, 0, 0),
+      c(rep(1, n), 1, -1)
+    ),
+    lhs = c(least$lhs, target),
+    rhs = c(least$rhs, target),
+    control = optimization_highs_options()
+  )
+  if (!identical(back$status_message, "Optimal")) {
     return(NULL)
   }
+  tol <- optimization_solution_tolerance()
+  missed <- back$primal_solution[n + 1] - back$primal_solution[n + 2]
+  end <- if (abs(missed) < tol) target else target - missed + c(-tol, tol)
+  least$lhs[n + 1] <- min(end)
+  least$rhs[n + 1] <- max(end)
 
   A <- rbind(diag(n), energy_rows)
   lb <- c(least$lower, least$lhs)
@@ -135,9 +176,9 @@ battery_solve_congested_window <- function(
   profile <- round(as.numeric(sol$x)[seq_len(n)], 6)
 
   net <- net0 + profile
-  tol <- 2 * optimization_solution_tolerance()
   if (
-    any(net > import_capacity + tol) || any(-net > export_capacity + tol)
+    any(net > import_capacity + 2 * tol) ||
+      any(-net > export_capacity + 2 * tol)
   ) {
     message_once(battery_not_reachable_message())
   }
@@ -169,6 +210,8 @@ battery_not_reachable_message <- function() {
 #' @param q numeric vector, linear objective term
 #' @param minimize_grid_congestion character, `"volume"` or `"peak"` (see
 #'   [add_battery_optimization()])
+#' @param SOCref numeric, State-of-Charge (%) the window returns to with
+#'   `"peak"`. With `"volume"` it ends at `SOCini`.
 #'
 #' @return numeric vector
 #' @keywords internal
@@ -186,7 +229,8 @@ battery_solve_grid_window <- function(
   export_capacity,
   P,
   q,
-  minimize_grid_congestion = "volume"
+  minimize_grid_congestion = "volume",
+  SOCref = SOCini
 ) {
   G <- round(G, 2)
   L <- round(L, 2)
@@ -223,9 +267,13 @@ battery_solve_grid_window <- function(
   lb_B_relaxed <- pmax(-Bd, G - L - export_capacity - slack_export_max)
   ub_B_relaxed <- pmin(Bc, G - L + import_capacity + slack_import_max)
 
-  if (soft_caps && minimize_grid_congestion == "peak") {
-    # The congestion is decided first (its volume, then its highest step), and
-    # the objective within what that leaves: no slack, and no re-pack of it.
+  target <- (SOCref - SOCini) / 100 * Bcap
+  if (
+    minimize_grid_congestion == "peak" && (soft_caps || abs(target) > tol)
+  ) {
+    # The congestion is decided first (its volume, then its highest step), then
+    # the return to `SOCref`, and the objective within what that leaves: no
+    # slack, and no re-pack of it.
     profile <- battery_solve_congested_window(
       net0 = L - G,
       lower = lb_B_relaxed,
@@ -237,7 +285,8 @@ battery_solve_grid_window <- function(
       import_slack = slack_import_max,
       export_slack = slack_export_max,
       P = P,
-      q = q
+      q = q,
+      target = target
     )
     if (!is.null(profile)) {
       return(profile)
@@ -429,7 +478,8 @@ battery_grid_window <- function(
   import_capacity,
   export_capacity,
   lambda = 0,
-  minimize_grid_congestion = "volume"
+  minimize_grid_congestion = "volume",
+  SOCref = SOCini
 ) {
   time_slots <- length(G)
   lambdaMat <- get_lambda_matrix(time_slots)
@@ -449,7 +499,8 @@ battery_grid_window <- function(
     export_capacity,
     P,
     q,
-    minimize_grid_congestion
+    minimize_grid_congestion,
+    SOCref
   )
 }
 
@@ -1185,7 +1236,8 @@ battery_combined_window <- function(
   export_capacity,
   w,
   lambda = 0,
-  minimize_grid_congestion = "volume"
+  minimize_grid_congestion = "volume",
+  SOCref = SOCini
 ) {
   G <- round(G, 2)
   L <- round(L, 2)
@@ -1231,7 +1283,10 @@ battery_combined_window <- function(
   slack_export_max[slack_export_max > 0] <-
     slack_export_max[slack_export_max > 0] + tol
 
-  if (soft_caps && minimize_grid_congestion == "peak") {
+  target <- (SOCref - SOCini) / 100 * Bcap
+  if (
+    minimize_grid_congestion == "peak" && (soft_caps || abs(target) > tol)
+  ) {
     profile <- battery_solve_congested_window(
       net0 = L - G,
       lower = pmax(-Bd, G - L - export_capacity - slack_export_max),
@@ -1245,7 +1300,8 @@ battery_combined_window <- function(
       P = P_B,
       q = q_grid,
       PI = (1 - w) * PI,
-      PE = (1 - w) * PE_clipped
+      PE = (1 - w) * PE_clipped,
+      target = target
     )
     if (!is.null(profile)) {
       return(profile)
@@ -1381,9 +1437,9 @@ battery_combined_window <- function(
 #' the battery operates at its limit and a warning is emitted once. The result
 #' is still guaranteed never to be worse than the profile without a battery, and
 #' slots that can meet their capacity remain strictly capped. The unavoidable
-#' miss is *concentrated* by default: the capacity is met exactly for as many slots as the
-#' battery's energy covers, rather than spread thinly so that every slot ends
-#' marginally over. Both leave the same volume unserved, but only the former
+#' miss is *concentrated* by default: the capacity is met exactly for as many
+#' slots as the battery's energy covers, rather than spread thinly so that every
+#' slot ends marginally over. Both leave the same volume unserved, but only the former
 #' reduces the number of slots in violation (see `get_energy_kpis()`'s
 #' `congestion_time`).
 #'
@@ -1412,12 +1468,13 @@ battery_combined_window <- function(
 #' @param SOCmin numeric, minimum State-of-Charge (%)
 #' @param SOCmax numeric, maximum State-of-Charge (%)
 #' @param SOCini numeric, initial State-of-Charge (%). Defaults to `SOCmin`.
-#'   Every window starts and ends at `SOCini`, except under `"cost"`: there
+#'   Every window starts and ends at `SOCini`, except under `"cost"`, and under
+#'   `"grid"` and the weights with `minimize_grid_congestion = "peak"`: there
 #'   each window starts where the previous one ended and `SOCini` is the
 #'   reference it returns to. A window that cannot meet `import_capacity` or
 #'   `export_capacity` may end below (or above) it to lower the breach, and the
 #'   next windows charge (or discharge) back to it where they can. Meeting the
-#'   capacities outranks the return, which outranks the energy price.
+#'   capacities outranks the return, which outranks the objective.
 #' @param window_days integer, optimization window length in days.
 #' @param window_start_hour integer, start hour of each optimization window.
 #' @param flex_window_hours numeric, flexibility window length (hours).
@@ -1464,6 +1521,11 @@ battery_combined_window <- function(
 #'   capacity with the lowest highest step, and flattens the profile within
 #'   that. `"capacity"` accepts `"peak"` and gives the same result with either:
 #'   it always concentrates.
+#'
+#'   With `"volume"`, `"grid"` and the weights end every window at `SOCini`, so
+#'   the battery cannot help in a window without room under the capacities to
+#'   charge back. With `"peak"` such a window may end below (or above)
+#'   `SOCini`, and the next ones return to it (see `SOCini`).
 #'
 #'   With `"volume"` a weight between 0 and 1 leaves the battery idle in any
 #'   window whose static net flow is above a capacity in some slot: such a
@@ -1570,10 +1632,37 @@ add_battery_optimization <- function(
 
   reset_message_once()
 
+  # Windows solved in order: each starts where the previous one ended and
+  # returns to SOCini where it can, so energy a breach window draws below
+  # SOCini is charged back by the next ones. `snap` is the deviation (%) read
+  # as a window that did return.
+  solve_in_order <- function(solve_window, snap = 1e-6) {
+    B_windows <- vector("list", length(windows_data))
+    SOC_start <- SOCini
+    for (w in seq_along(windows_data)) {
+      B_windows[[w]] <- solve_window(windows_data[[w]], SOC_start)
+      SOC_start <- SOC_start + 100 * sum(B_windows[[w]]) / Bcap_scaled
+      SOC_start <- min(max(SOC_start, SOCmin), SOCmax)
+      if (abs(SOC_start - SOCini) < snap) {
+        SOC_start <- SOCini
+      }
+    }
+    B_windows
+  }
+  # `"grid"` and the weights return to SOCini in every window, except with
+  # `minimize_grid_congestion = "peak"`. Their OSQP solutions meet the return
+  # within its tolerance only, well under 1e-3 %.
+  solve_windows <- function(solve_window) {
+    if (minimize_grid_congestion == "peak") {
+      solve_in_order(solve_window, snap = 1e-3)
+    } else {
+      map(windows_data, ~ solve_window(.x, SOCini))
+    }
+  }
+
   if (opt_objective == "grid") {
-    B_windows <- map(
-      windows_data,
-      ~ battery_grid_window(
+    B_windows <- solve_windows(
+      function(.x, SOC_start) battery_grid_window(
         G = .x$production,
         L = .x$static,
         Bcap = Bcap_scaled,
@@ -1581,11 +1670,12 @@ add_battery_optimization <- function(
         Bd = Bd,
         SOCmin = SOCmin,
         SOCmax = SOCmax,
-        SOCini = SOCini,
+        SOCini = SOC_start,
         import_capacity = .x$import_capacity,
         export_capacity = .x$export_capacity,
         lambda = lambda,
-        minimize_grid_congestion = minimize_grid_congestion
+        minimize_grid_congestion = minimize_grid_congestion,
+        SOCref = SOCini
       )
     )
   } else if (opt_objective == "capacity") {
@@ -1609,11 +1699,8 @@ add_battery_optimization <- function(
     # Each window starts where the previous one ended and returns to SOCini
     # where it can (see battery_solve_cost_unified_window()), so energy a
     # breach window draws below SOCini is charged back by the next windows.
-    B_windows <- vector("list", length(windows_data))
-    SOC_start <- SOCini
-    for (w in seq_along(windows_data)) {
-      .x <- windows_data[[w]]
-      B_windows[[w]] <- battery_cost_window(
+    B_windows <- solve_in_order(
+      function(.x, SOC_start) battery_cost_window(
         G = .x$production,
         L = .x$static,
         PI = .x$price_imported,
@@ -1634,16 +1721,10 @@ add_battery_optimization <- function(
         window = format(.x$datetime[1], "%Y-%m-%d %H:%M:%S %Z"),
         minimize_grid_congestion = minimize_grid_congestion
       )
-      SOC_start <- SOC_start + 100 * sum(B_windows[[w]]) / Bcap_scaled
-      SOC_start <- min(max(SOC_start, SOCmin), SOCmax)
-      if (abs(SOC_start - SOCini) < 1e-6) {
-        SOC_start <- SOCini
-      }
-    }
+    )
   } else if (is.numeric(opt_objective)) {
-    B_windows <- map(
-      windows_data,
-      ~ battery_combined_window(
+    B_windows <- solve_windows(
+      function(.x, SOC_start) battery_combined_window(
         G = .x$production,
         L = .x$static,
         PI = .x$price_imported,
@@ -1653,12 +1734,13 @@ add_battery_optimization <- function(
         Bd = Bd,
         SOCmin = SOCmin,
         SOCmax = SOCmax,
-        SOCini = SOCini,
+        SOCini = SOC_start,
         import_capacity = .x$import_capacity,
         export_capacity = .x$export_capacity,
         w = opt_objective,
         lambda = lambda,
-        minimize_grid_congestion = minimize_grid_congestion
+        minimize_grid_congestion = minimize_grid_congestion,
+        SOCref = SOCini
       )
     )
   } else {

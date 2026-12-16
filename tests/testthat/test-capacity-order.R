@@ -229,15 +229,6 @@ test_that("\"peak\": the battery levels an export miss", {
   opt_data$static <- 0
   opt_data$import_capacity <- Inf
   opt_data$export_capacity <- 100
-  B <- quietly(add_battery_optimization(
-    opt_data, "grid", Bcap = 40, Bc = 50, Bd = 50, SOCini = 20,
-    window_start_hour = 12, minimize_grid_congestion = "peak"
-  ))
-  over <- pmax(opt_data$production - B - 100, 0)[order_peak]
-  # The PV is above 100 kW only in the peak, and the discharge has to wait for
-  # room under the capacity: day 1 and 3 have none, so the battery idles
-  expect_equal(max(over), max(over0), tolerance = 1e-4)
-
   opt_data$production[order_day != 2] <- 50
   for (objective in list("grid", 0.5)) {
     B <- quietly(add_battery_optimization(
@@ -247,6 +238,76 @@ test_that("\"peak\": the battery levels an export miss", {
     over <- pmax(opt_data$production - B - 100, 0)
     expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-4)
     expect_equal(max(over), order_level(over0, 32), tolerance = 1e-4)
+  }
+})
+
+test_that("\"peak\": a battery that cannot recharge in its window still works", {
+  # Windows from midnight: day 2 is at its capacity until the end, with no room
+  # to charge back. By default it must end where it started, so it idles.
+  opt_data <- order_data()
+  over0 <- order_over(opt_data)
+  run <- function(objective, value, power = 50, lambda = 0) {
+    quietly(add_battery_optimization(
+      opt_data, objective,
+      Bcap = 40, Bc = power, Bd = power, SOCini = 80, lambda = lambda,
+      minimize_grid_congestion = value
+    ))
+  }
+  for (objective in list("grid", 0.1, 0.5, 0.9)) {
+    idle <- run(objective, "volume")
+    expect_equal(
+      order_summary(order_over(opt_data, idle)), order_summary(over0),
+      tolerance = 1e-4
+    )
+    for (power in c(20, 50)) {
+      for (lambda in c(0, 0.01)) {
+        B <- run(objective, "peak", power, lambda)
+        over <- order_over(opt_data, B)
+        expect_equal(sum(over) / 4, sum(over0) / 4 - 32, tolerance = 1e-4)
+        expect_equal(max(over), order_level(over0, 32), tolerance = 1e-4)
+        # Day 1 returns, day 2 ends empty and day 3 charges it back
+        stored <- 32 + cumsum(B) / 4
+        expect_equal(stored[c(96, 192, 288)], c(32, 0, 32), tolerance = 1e-4)
+        expect_true(all(stored >= -1e-3 & stored <= 40 + 1e-3))
+        # It charges back under the capacity
+        expect_true(all(over[order_day != 2] <= 1e-3))
+      }
+    }
+  }
+})
+
+test_that("\"peak\": a battery ends above its level for an export miss", {
+  opt_data <- order_data()
+  surplus <- order_over(opt_data)
+  opt_data$static <- 0
+  opt_data$production <- ifelse(order_day == 2, 100 + surplus, 50)
+  opt_data$import_capacity <- 0
+  opt_data$export_capacity <- 100
+  for (objective in list("grid", 0.5)) {
+    B <- quietly(add_battery_optimization(
+      opt_data, objective, Bcap = 40, Bc = 50, Bd = 50, SOCini = 20,
+      minimize_grid_congestion = "peak"
+    ))
+    over <- pmax(opt_data$production - B - 100, 0)
+    expect_equal(sum(over) / 4, sum(surplus) / 4 - 32, tolerance = 1e-4)
+    expect_equal(max(over), order_level(surplus, 32), tolerance = 1e-4)
+    stored <- 8 + cumsum(B) / 4
+    expect_equal(stored[c(96, 192, 288)], c(8, 40, 8), tolerance = 1e-4)
+  }
+})
+
+test_that("\"peak\": the battery returns only where its window leaves room", {
+  # Day 3 has 5 kW under the capacity for 4 hours: 20 of the 32 kWh come back
+  opt_data <- order_data()
+  opt_data$static[order_day == 3] <- 100
+  opt_data$static[order_day == 3 & order_h >= 2 & order_h < 6] <- 95
+  for (objective in list("grid", 0.5)) {
+    B <- quietly(add_battery_optimization(
+      opt_data, objective, Bcap = 40, Bc = 50, Bd = 50, SOCini = 80,
+      minimize_grid_congestion = "peak"
+    ))
+    expect_equal((32 + cumsum(B) / 4)[c(192, 288)], c(0, 20), tolerance = 1e-4)
+    expect_true(all(order_over(opt_data, B)[order_day == 3] <= 1e-3))
   }
 })
 

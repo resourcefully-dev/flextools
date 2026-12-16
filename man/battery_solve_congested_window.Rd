@@ -17,7 +17,8 @@ battery_solve_congested_window(
   P,
   q,
   PI = NULL,
-  PE = NULL
+  PE = NULL,
+  target = 0
 )
 }
 \arguments{
@@ -35,6 +36,9 @@ vectors, the capacities and how far each slot may miss them}
 
 \item{PI, PE}{numeric vectors, prices of the import and the export, or \code{NULL}
 for an objective on \code{B} alone}
+
+\item{target}{numeric, energy the window should add to the battery to end at
+the reference level, 0 when it starts there}
 }
 \value{
 numeric vector, or \code{NULL} when a problem has no solution
@@ -43,6 +47,13 @@ numeric vector, or \code{NULL} when a problem has no solution
 Constraints on the battery power \code{B} that only the schedules with the least
 congestion volume, and of those the lowest highest step, satisfy (see
 \code{\link[=optimization_least_congestion]{optimization_least_congestion()}}), and the solution of the objective within
-them. The caller describes the objective on \verb{[B, extra]}.
+them.
+}
+\details{
+The window ends at the stored energy closest to \code{target} those schedules
+allow: the capacities outrank the return to the reference level, which
+outranks the objective, as under \code{"cost"} (see
+\code{battery_solve_cost_unified_window()}). A window without a slot that may miss
+its capacity only returns.
 }
 \keyword{internal}

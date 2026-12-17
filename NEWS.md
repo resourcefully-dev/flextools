@@ -1,3 +1,29 @@
+# flextools 1.31.0
+
+* Change: the unmet heat of a tank is capped at the heat demand of the slot.
+  Per slot it is now the drop of the level below the comfort floor, up to the
+  slot's heat demand. Heat that the standing loss alone takes from below the
+  floor no longer counts: no demand went unserved. A slot without heat demand
+  has no unmet heat, whatever the level does, and the sum never exceeds the
+  sum of the heat demand. This is the `unmet_heat_kw` attribute of
+  `add_tank_optimization()`, and the result of `get_tank_unmet_heat()`, an
+  exported function whose meaning changes accordingly.
+* What changes in results: only runs with `loss > 0` and a level below
+  `SOCmin`, where the total is equal or lower than before. The main case is
+  a tank left idle in a window without heat demand (since 1.29.0), whose loss
+  from below the floor was reported as unmet heat and is now 0. With
+  `loss = 0` nothing changes. Schedules, backups and levels do not change in
+  any case.
+* A gap below the rounding step of the power is still carried to the next
+  slots, but is now reported in the next slot with heat demand rather than in
+  a slot without any. So a single slot may be above its value in 1.30.0 by
+  that rounding (0.01 kW at a COP up to 2, less than 0.01 kW times the COP
+  above it), while the total up to any slot never is.
+* The message for a tank below its comfort floor is printed only where heat
+  demand is unmet, and says so. The amount in the message "solved with the
+  soft floor" is the solver's own, the demand not served at the inlet
+  temperature, and is now documented as such; it does not change.
+
 # flextools 1.30.0
 
 One order for every flexible component where a window cannot keep the net flow

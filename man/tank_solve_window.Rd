@@ -134,9 +134,11 @@ from the tank to the house \code{house} (kW, \code{NULL} without a house) and th
 says why (see \code{tank_failure()}). With more than one store, \code{power},
 \code{backup}, \code{gas} and \code{house} are matrices with one column per store
 (\code{house} 0 in the columns of stores without one). With \code{soft}, also
-\code{unmet}, the unmet heat of the solution over the window, and
-\code{unmet_cap}, the cap it was held to: the least unmet heat any schedule
-leaves (kWh, \code{NULL} without \code{soft}).
+\code{unmet}, the solver's own unmet heat over the window, the demand not
+served at the inlet temperature (level 0), and \code{unmet_cap}, the cap it
+was held to: the least any schedule leaves (kWh, \code{NULL} without \code{soft}).
+Neither is the unmet heat that is reported, which starts at the comfort
+floor (see \code{tank_unmet_heat()}).
 }
 \description{
 One compressor behind one or more stores. Every per-store argument (\code{Q},

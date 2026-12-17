@@ -49,26 +49,37 @@ numeric vector of the unmet heat (kW thermal), one value per slot,
 rounded to 2 decimals
 }
 \description{
-The heat that would have been required in each slot to keep the tank at
-least at its comfort floor, for any compressor schedule: the static
-schedule's counterpart of \code{attr(result, "unmet_heat_kw")} of
-\code{\link[=add_tank_optimization]{add_tank_optimization()}}, which uses this same function. Per slot of \code{dt}
-hours, with the level \code{S} following \code{\link[=get_tank_level]{get_tank_level()}} (it stops at 0, the
-inlet temperature), \code{Smin = Tcap * SOCmin / 100}, \code{k = (1 - loss/100)^dt}
-and \verb{S~[t] = k * S[t-1] + (cop[t] * power[t] + backup[t] - heat_demand[t]) * dt} the level the balance asks for:
+The heat demand of each slot that a tank does not serve at its comfort
+floor, for any compressor schedule: the static schedule's counterpart of
+\code{attr(result, "unmet_heat_kw")} of \code{\link[=add_tank_optimization]{add_tank_optimization()}}, which uses
+this same function. Per slot of \code{dt} hours, with the level \code{S} following
+\code{\link[=get_tank_level]{get_tank_level()}} (it stops at 0, the inlet temperature),
+\code{Smin = Tcap * SOCmin / 100}, \code{k = (1 - loss/100)^dt} and
+\verb{S~[t] = k * S[t-1] + (cop[t] * power[t] + backup[t] - heat_demand[t]) * dt} the level the balance asks for:
 }
 \details{
-\verb{unmet[t] * dt = max(0, min(Smin, S[t-1]) - min(Smin, S~[t]))}
+\verb{unmet[t] * dt = min(heat_demand[t] * dt, max(0, min(Smin, S[t-1]) - min(Smin, S~[t])))}
 
-that is the heat the tank gives from below its comfort floor, to the demand
-or to its standing loss, plus the demand it cannot serve at all at the inlet
-temperature. It is positive while the level falls below the floor, and 0
-while the level stays at or above it or rises back towards it. A gap within
-half a rounding step of the power (\code{0.005 * max(cop, 1) * dt} kWh) is
-carried over: the level climbing back cancels it, and it counts in the
-slot where the gaps carried add up beyond that step. So a standing loss of
-a few Wh per slot that drains the tank below its floor is unmet heat, while
-the level wiggling by a rounding step around the floor is not.
+that is the drop of the level below the comfort floor, up to the heat
+demand of the slot: the demand the tank gives from below its floor, plus
+the demand it cannot serve at all at the inlet temperature. It is 0 in a
+slot without heat demand, whatever the level does: a standing loss alone
+that drains the tank below its floor is not unmet heat. It is 0 too while
+the level stays at or above the floor or rises back towards it. Where
+demand and standing loss lower the level together, the drop counts as
+demand first.
+
+A gap within half a rounding step of the power (\code{0.005 * max(cop, 1) * dt}
+kWh) is carried over: the level climbing back cancels it, and once the gaps
+carried add up beyond that step they count in the next slot with heat
+demand. So small gaps add up, while the level wiggling by a rounding step
+around the floor counts nothing, and a slot can exceed its own demand by no
+more than the gap carried into it. The sum never exceeds the sum of the
+heat demand.
+
+Up to version 1.30.0 the standing loss below the floor counted as unmet
+heat, also without heat demand. Without standing loss the result is the
+same. With it, the running total is never above the one of that version.
 }
 \examples{
 # A 3 kWh tank with its floor at 1 kWh, emptied by 2 kW for 2 hours

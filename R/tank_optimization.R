@@ -444,12 +444,18 @@ tank_heat_price <- function(L, G, cop, Pc, Pb, objective, lambda, price, scale,
 
 #' Unmet heat of a schedule
 #'
-#' Per slot, the heat that would have been required to keep the tank at least
-#' at its comfort floor: the heat it gives from below the floor, to the demand
-#' or to its standing loss, plus the heat demand it cannot serve at all once it
-#' is at the inlet temperature (level 0). A gap within half a rounding step of
-#' the power is carried to the next slots, where the level climbing back
-#' cancels it, and counted once the gaps add up beyond that step.
+#' Per slot, the heat demand that takes the tank below its comfort floor: the
+#' drop of the level below the floor (below the inlet temperature, level 0, the
+#' demand not served at all), up to the heat demand of the slot. The standing
+#' loss alone is never unmet heat, so a slot without heat demand has none.
+#'
+#' A gap within half a rounding step of the power is carried to the next slots,
+#' where the level climbing back cancels it, and counted once the gaps add up
+#' beyond that step, in a slot with heat demand. The cap applies to the drop
+#' before it is carried, so the carry only ever holds demand. A second carry,
+#' of the drops without the cap, gives the unmet heat with the standing loss
+#' counted in (the definition up to 1.30.0): its running total bounds the
+#' reported one, which the rounding could otherwise take a step above it.
 #'
 #' @inheritParams tank_level_path
 #' @param Smin numeric, comfort floor (kWh)
@@ -472,21 +478,45 @@ tank_unmet_heat <- function(
 ) {
   n <- length(power)
   unmet <- numeric(n)
-  # Heat given from below the floor and not counted yet: a gap within a
-  # rounding step waits here, and the level climbing back takes it back, so a
-  # rounding wiggle counts nothing while a slow drain (a standing loss of a
-  # few Wh per slot) adds up
+  # Whole steps of 0.01 kW in a carry beyond the gap ignored, rounded down:
+  # the rest stays in the carry, so the slots add up
+  steps <- function(pending) {
+    if (pending > tol) floor(pending / dt * 100 + 1e-9) else 0
+  }
+  # Heat not counted yet: a gap within a rounding step waits here, and the
+  # level climbing back takes it back, so a rounding wiggle counts nothing
+  # while small gaps add up. `pending` holds the demand given from below the
+  # floor, `pending_all` the standing loss too; `spare` is how many steps the
+  # latter has counted beyond the former.
   pending <- 0
+  pending_all <- 0
+  spare <- 0
   s <- init
   for (t in seq_len(n)) {
     s_raw <- k * s + (cop[t] * power[t] + backup[t] - heat_demand[t]) * dt
     # Below the floor, and below the inlet temperature (not served at all).
-    # The standing loss below the floor is heat the tank gives too.
-    pending <- max(pending + min(Smin, s) - min(Smin, s_raw), 0)
-    if (pending > tol) {
-      # Down to 2 decimals, the rest carried, so the slots add up
-      unmet[t] <- floor(pending / dt * 100 + 1e-9) / 100
+    # Added before subtracting, in both carries: without standing loss they
+    # stay equal to the last bit, ties with `tol` included.
+    from <- min(Smin, s)
+    to <- min(Smin, s_raw)
+    pending_all <- max(pending_all + from - to, 0)
+    counted <- steps(pending_all)
+    pending_all <- max(pending_all - counted / 100 * dt, 0)
+    spare <- spare + counted
+
+    # The demand's part of the drop. Without standing loss the drop is never
+    # above the demand, but for the arithmetic's noise, which is left as is.
+    demand <- max(heat_demand[t], 0) * dt
+    pending <- if (from - to > demand + 1e-9) {
+      pending + demand
+    } else {
+      max(pending + from - to, 0)
+    }
+    if (demand > 0) {
+      counted <- min(steps(pending), spare)
+      unmet[t] <- counted / 100
       pending <- max(pending - unmet[t] * dt, 0)
+      spare <- spare - counted
     }
     s <- if (s_raw < -tol) 0 else s_raw
   }
@@ -621,9 +651,11 @@ tank_failure <- function(status) {
 #'   says why (see `tank_failure()`). With more than one store, `power`,
 #'   `backup`, `gas` and `house` are matrices with one column per store
 #'   (`house` 0 in the columns of stores without one). With `soft`, also
-#'   `unmet`, the unmet heat of the solution over the window, and
-#'   `unmet_cap`, the cap it was held to: the least unmet heat any schedule
-#'   leaves (kWh, `NULL` without `soft`).
+#'   `unmet`, the solver's own unmet heat over the window, the demand not
+#'   served at the inlet temperature (level 0), and `unmet_cap`, the cap it
+#'   was held to: the least any schedule leaves (kWh, `NULL` without `soft`).
+#'   Neither is the unmet heat that is reported, which starts at the comfort
+#'   floor (see `tank_unmet_heat()`).
 #' @keywords internal
 #'
 tank_solve_window <- function(
@@ -779,8 +811,9 @@ tank_solve_window <- function(
   least_lp <- soft && (any(with_house) || m > 1)
   if (soft) {
     # Soft comfort floor: the level may go down to the inlet temperature
-    # (level 0), with the depth below the floor `D` penalised. Unmet heat is
-    # only the heat the tank cannot give at the inlet temperature.
+    # (level 0), with the depth below the floor `D` penalised. The solver's
+    # unmet heat `U` is only the heat the tank cannot give at the inlet
+    # temperature, not the one reported (`tank_unmet_heat()`).
     lb_S <- zeros
     if (least_lp) {
       U_cap <- Inf
@@ -1600,12 +1633,14 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' `SOCmin` is **soft**: when the compressor and the backup cannot hold
 #' it, the tank keeps giving heat below it, cooling down to the inlet
 #' temperature (level 0) at most, as a real tank would. The **unmet heat** is
-#' the heat that would have been required to keep the tank at least at its
-#' comfort floor: the heat it gives from below the floor, plus the demand it
-#' cannot serve at all once it is at the inlet temperature. It is positive
-#' while the level falls below the floor and 0 while it recovers, so it is a
-#' missing energy, not a measure of how long or how far the tank stays below
-#' its floor. Every window therefore has a schedule.
+#' the heat demand not served at the comfort floor: the demand the tank gives
+#' from below the floor, plus the demand it cannot serve at all once it is at
+#' the inlet temperature. It is never more than the heat demand of the slot:
+#' heat the standing loss takes from below the floor is not unmet heat, and a
+#' slot without heat demand has none (see [get_tank_unmet_heat()] for the
+#' formula). It is 0 while the level recovers, so it is a missing energy, not
+#' a measure of how long or how far the tank stays below its floor. Every
+#' window therefore has a schedule.
 #'
 #' The run starts from `Tcap * SOCini/100`, and the level carries from one
 #' window to the next. The windows are those of the other optimization
@@ -1627,9 +1662,10 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' `loss = 0`). That holds whatever the objective: an idle tank absorbs no PV
 #' surplus and no cheap or negative price, does not help to hold an export
 #' capacity, and is not heated to hold its comfort floor. The heat it loses
-#' from below `SOCmin` is then unmet heat, as defined above, and the next
+#' from below `SOCmin` is not unmet heat, as no demand went unserved. The next
 #' window with demand starts from that level and heats the tank back above its
-#' floor as soon as it can.
+#' floor as soon as it can; demand counts as unmet heat there only where it
+#' takes the level further down.
 #'
 #' With `stores`, the others are optimised as if the idle ones were not there,
 #' sharing `Pc` (and the slack of a soft import capacity) among themselves. A
@@ -1668,8 +1704,9 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #' less than the heat it loses before the demand needs it, within the window:
 #' the heat it holds at the window's end is worth nothing to that window.
 #' The demand the tank cannot pass to the house is unmet heat, as without a
-#' house. The slots that run `flexible` never heat the house: it serves the
-#' demand while it is above its setpoint, and the tank gives the rest.
+#' house: the tank's heat demand is then `F`, which is what caps it. The slots
+#' that run `flexible` never heat the house: it serves the demand while it is
+#' above its setpoint, and the tank gives the rest.
 #'
 #' @section A store that holds nothing:
 #' `Tcap = 0` is a heat pump without a tank (or a store without a buffer): its
@@ -1777,10 +1814,15 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #'
 #' When a window has no schedule that holds the band within the grid
 #' capacities, it is solved again with a soft floor: the level may go down to
-#' 0, and every kWh below `SOCmin` costs `20 * h / dt` per slot, more than
+#' 0, and every kWh below `SOCmin` (whether demand or standing loss took it
+#' there) costs `20 * h / dt` per slot, more than
 #' any kWh of heat the compressor, the backup heater or a missed grid capacity
 #' (below) can deliver. So the tank only cools below its floor when they
-#' cannot hold it, and is brought back above it as soon as they can. The end
+#' cannot hold it, and is brought back above it as soon as they can. The
+#' demand not served at the inlet temperature is held to the least any
+#' schedule leaves. A message gives that amount for each such window, as the
+#' solver's unmet heat: it leaves out the demand served from below the floor,
+#' so it can be lower than the window's sum of `unmet_heat_kw`. The end
 #' condition becomes soft at the same price, so a drained tank does not have
 #' to be refilled by the end of the window. Without a backup heater and with a
 #' band the compressor can hold, the problem, and so the result, is the one
@@ -1933,12 +1975,12 @@ tank_check_column <- function(opt_data, name, non_negative = TRUE) {
 #'   rounded to 2 decimals: the gas backup's heat (kW thermal, not
 #'   electricity); 0 outside optimised windows.
 #' - `unmet_heat_kw`: numeric vector, one value per row, rounded to 2 decimals:
-#'   the unmet heat (kW thermal, not electricity): the heat that would have
-#'   been required in that slot to keep the tank at least at its comfort floor
-#'   (the heat it gave from below the floor, plus the demand it could not
-#'   serve at the inlet temperature). 0 wherever the level stays at or above
-#'   the floor, or rises back towards it. It is a report, not part of the
-#'   balance.
+#'   the unmet heat (kW thermal, not electricity): the heat demand of that
+#'   slot the tank gave from below its comfort floor, plus the demand it could
+#'   not serve at the inlet temperature. At most the slot's heat demand (plus
+#'   the rounding carried, see [get_tank_unmet_heat()]), and 0 wherever there
+#'   is no heat demand, or the level stays at or above the floor or rises back
+#'   towards it. It is a report, not part of the balance.
 #' - `house_heat_kw`: only with a house. Numeric vector, one value per row,
 #'   rounded to 2 decimals: the heat the tank passes to the house (kW
 #'   thermal), which is the tank's demand.
@@ -2649,7 +2691,8 @@ add_tank_optimization <- function(
     run_flexible(level, seq(pos, n_rows))
   }
 
-  # Unmet heat: the heat that would have kept the tank at its comfort floor
+  # Unmet heat: the demand not served at the comfort floor. With a house, the
+  # tank's demand is the heat it passes to the house.
   U_out <- matrix(0, n_rows, m)
   for (s in seq_len(m)) {
     U_out[, s] <- get_tank_unmet_heat(
@@ -2666,7 +2709,7 @@ add_tank_optimization <- function(
   }
   if (any(U_out > 0)) {
     message(
-      "\u26a0\ufe0f Optimization warning: the tank goes below its comfort floor in some slots. That heat is unmet (attribute `unmet_heat_kw`)."
+      "\u26a0\ufe0f Optimization warning: the heat demand takes the tank below its comfort floor in some slots, or is not served at all. That heat is unmet (attribute `unmet_heat_kw`)."
     )
   }
   house_level_out <- function(s) {
@@ -2798,26 +2841,38 @@ get_tank_level <- function(
 
 #' Unmet heat of a tank schedule
 #'
-#' The heat that would have been required in each slot to keep the tank at
-#' least at its comfort floor, for any compressor schedule: the static
-#' schedule's counterpart of `attr(result, "unmet_heat_kw")` of
-#' [add_tank_optimization()], which uses this same function. Per slot of `dt`
-#' hours, with the level `S` following [get_tank_level()] (it stops at 0, the
-#' inlet temperature), `Smin = Tcap * SOCmin / 100`, `k = (1 - loss/100)^dt`
-#' and `S~[t] = k * S[t-1] + (cop[t] * power[t] + backup[t] -
-#' heat_demand[t]) * dt` the level the balance asks for:
+#' The heat demand of each slot that a tank does not serve at its comfort
+#' floor, for any compressor schedule: the static schedule's counterpart of
+#' `attr(result, "unmet_heat_kw")` of [add_tank_optimization()], which uses
+#' this same function. Per slot of `dt` hours, with the level `S` following
+#' [get_tank_level()] (it stops at 0, the inlet temperature),
+#' `Smin = Tcap * SOCmin / 100`, `k = (1 - loss/100)^dt` and
+#' `S~[t] = k * S[t-1] + (cop[t] * power[t] + backup[t] - heat_demand[t]) *
+#' dt` the level the balance asks for:
 #'
-#' `unmet[t] * dt = max(0, min(Smin, S[t-1]) - min(Smin, S~[t]))`
+#' `unmet[t] * dt = min(heat_demand[t] * dt, max(0, min(Smin, S[t-1]) -
+#' min(Smin, S~[t])))`
 #'
-#' that is the heat the tank gives from below its comfort floor, to the demand
-#' or to its standing loss, plus the demand it cannot serve at all at the inlet
-#' temperature. It is positive while the level falls below the floor, and 0
-#' while the level stays at or above it or rises back towards it. A gap within
-#' half a rounding step of the power (`0.005 * max(cop, 1) * dt` kWh) is
-#' carried over: the level climbing back cancels it, and it counts in the
-#' slot where the gaps carried add up beyond that step. So a standing loss of
-#' a few Wh per slot that drains the tank below its floor is unmet heat, while
-#' the level wiggling by a rounding step around the floor is not.
+#' that is the drop of the level below the comfort floor, up to the heat
+#' demand of the slot: the demand the tank gives from below its floor, plus
+#' the demand it cannot serve at all at the inlet temperature. It is 0 in a
+#' slot without heat demand, whatever the level does: a standing loss alone
+#' that drains the tank below its floor is not unmet heat. It is 0 too while
+#' the level stays at or above the floor or rises back towards it. Where
+#' demand and standing loss lower the level together, the drop counts as
+#' demand first.
+#'
+#' A gap within half a rounding step of the power (`0.005 * max(cop, 1) * dt`
+#' kWh) is carried over: the level climbing back cancels it, and once the gaps
+#' carried add up beyond that step they count in the next slot with heat
+#' demand. So small gaps add up, while the level wiggling by a rounding step
+#' around the floor counts nothing, and a slot can exceed its own demand by no
+#' more than the gap carried into it. The sum never exceeds the sum of the
+#' heat demand.
+#'
+#' Up to version 1.30.0 the standing loss below the floor counted as unmet
+#' heat, also without heat demand. Without standing loss the result is the
+#' same. With it, the running total is never above the one of that version.
 #'
 #' @inheritParams get_tank_level
 #' @param Tcap numeric, tank capacity (kWh thermal, >= 0), as in

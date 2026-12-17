@@ -165,12 +165,12 @@ windows and everywhere without a backup heater (also with a gas backup).
 rounded to 2 decimals: the gas backup's heat (kW thermal, not
 electricity); 0 outside optimised windows.
 \item \code{unmet_heat_kw}: numeric vector, one value per row, rounded to 2 decimals:
-the unmet heat (kW thermal, not electricity): the heat that would have
-been required in that slot to keep the tank at least at its comfort floor
-(the heat it gave from below the floor, plus the demand it could not
-serve at the inlet temperature). 0 wherever the level stays at or above
-the floor, or rises back towards it. It is a report, not part of the
-balance.
+the unmet heat (kW thermal, not electricity): the heat demand of that
+slot the tank gave from below its comfort floor, plus the demand it could
+not serve at the inlet temperature. At most the slot's heat demand (plus
+the rounding carried, see \code{\link[=get_tank_unmet_heat]{get_tank_unmet_heat()}}), and 0 wherever there
+is no heat demand, or the level stays at or above the floor or rises back
+towards it. It is a report, not part of the balance.
 \item \code{house_heat_kw}: only with a house. Numeric vector, one value per row,
 rounded to 2 decimals: the heat the tank passes to the house (kW
 thermal), which is the tank's demand.
@@ -243,12 +243,14 @@ backup) only with \code{Pg > 0}; a tank has one backup at most. The comfort floo
 \code{SOCmin} is \strong{soft}: when the compressor and the backup cannot hold
 it, the tank keeps giving heat below it, cooling down to the inlet
 temperature (level 0) at most, as a real tank would. The \strong{unmet heat} is
-the heat that would have been required to keep the tank at least at its
-comfort floor: the heat it gives from below the floor, plus the demand it
-cannot serve at all once it is at the inlet temperature. It is positive
-while the level falls below the floor and 0 while it recovers, so it is a
-missing energy, not a measure of how long or how far the tank stays below
-its floor. Every window therefore has a schedule.
+the heat demand not served at the comfort floor: the demand the tank gives
+from below the floor, plus the demand it cannot serve at all once it is at
+the inlet temperature. It is never more than the heat demand of the slot:
+heat the standing loss takes from below the floor is not unmet heat, and a
+slot without heat demand has none (see \code{\link[=get_tank_unmet_heat]{get_tank_unmet_heat()}} for the
+formula). It is 0 while the level recovers, so it is a missing energy, not
+a measure of how long or how far the tank stays below its floor. Every
+window therefore has a schedule.
 
 The run starts from \code{Tcap * SOCini/100}, and the level carries from one
 window to the next. The windows are those of the other optimization
@@ -271,9 +273,10 @@ backup, and its level only follows its standing loss (it stays put with
 \code{loss = 0}). That holds whatever the objective: an idle tank absorbs no PV
 surplus and no cheap or negative price, does not help to hold an export
 capacity, and is not heated to hold its comfort floor. The heat it loses
-from below \code{SOCmin} is then unmet heat, as defined above, and the next
+from below \code{SOCmin} is not unmet heat, as no demand went unserved. The next
 window with demand starts from that level and heats the tank back above its
-floor as soon as it can.
+floor as soon as it can; demand counts as unmet heat there only where it
+takes the level further down.
 
 With \code{stores}, the others are optimised as if the idle ones were not there,
 sharing \code{Pc} (and the slack of a soft import capacity) among themselves. A
@@ -314,8 +317,9 @@ has to put it back. The schedule heats the house ahead when that costs
 less than the heat it loses before the demand needs it, within the window:
 the heat it holds at the window's end is worth nothing to that window.
 The demand the tank cannot pass to the house is unmet heat, as without a
-house. The slots that run \code{flexible} never heat the house: it serves the
-demand while it is above its setpoint, and the tank gives the rest.
+house: the tank's heat demand is then \code{F}, which is what caps it. The slots
+that run \code{flexible} never heat the house: it serves the demand while it is
+above its setpoint, and the tank gives the rest.
 }
 
 \section{A store that holds nothing}{
@@ -424,10 +428,15 @@ joins the cost part of the objective as the import price does, at `(1 - w)
 
 When a window has no schedule that holds the band within the grid
 capacities, it is solved again with a soft floor: the level may go down to
-0, and every kWh below \code{SOCmin} costs \code{20 * h / dt} per slot, more than
+0, and every kWh below \code{SOCmin} (whether demand or standing loss took it
+there) costs \code{20 * h / dt} per slot, more than
 any kWh of heat the compressor, the backup heater or a missed grid capacity
 (below) can deliver. So the tank only cools below its floor when they
-cannot hold it, and is brought back above it as soon as they can. The end
+cannot hold it, and is brought back above it as soon as they can. The
+demand not served at the inlet temperature is held to the least any
+schedule leaves. A message gives that amount for each such window, as the
+solver's unmet heat: it leaves out the demand served from below the floor,
+so it can be lower than the window's sum of \code{unmet_heat_kw}. The end
 condition becomes soft at the same price, so a drained tank does not have
 to be refilled by the end of the window. Without a backup heater and with a
 band the compressor can hold, the problem, and so the result, is the one

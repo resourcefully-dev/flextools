@@ -1560,11 +1560,12 @@ test_that("`get_tank_unmet_heat()` is the attribute of an optimised run", {
   }
 })
 
-test_that("`get_tank_unmet_heat()` counts the standing loss below the floor", {
+test_that("`get_tank_unmet_heat()` counts the standing loss only up to the heat demand", {
   # A schedule that serves the demand exactly but ignores the loss: the level
   # drains from the top, through the floor, to the inlet temperature. The
   # heat the tank gives from below its floor is the floor itself, lost a few
-  # thousandths of a kWh per slot, each below a rounding step of the power.
+  # thousandths of a kWh per slot, each below a rounding step of the power
+  # and below the 0.125 kWh of demand of the slot, so all of it counts.
   n <- 96 * 14
   P <- rep(0.5 / 3, n)
   args <- list(
@@ -1584,16 +1585,14 @@ test_that("`get_tank_unmet_heat()` counts the standing loss below the floor", {
   # Only slots below the floor count, never above it
   expect_true(all(level[which(unmet > 0)] < floor_kwh + 0.01))
 
-  # The loss alone, with no demand and the compressor off
+  # The loss alone, with no demand and the compressor off: the level falls
+  # through the floor and no heat is unmet
   unmet <- get_tank_unmet_heat(
     rep(0, n), 0, 3, init = 2.33, Tcap = 2.33, SOCmin = 50, loss = 1,
     time_resolution = 15
   )
-  expect_equal(
-    sum(unmet) * 0.25,
-    floor_kwh - 2.33 * 0.99^(n / 4),
-    tolerance = 0.01
-  )
+  expect_lt(2.33 * 0.99^(n / 4), floor_kwh - 1)
+  expect_identical(unmet, rep(0, n))
   # A tank that never goes below its floor has no unmet heat
   expect_equal(
     get_tank_unmet_heat(
@@ -1602,6 +1601,127 @@ test_that("`get_tank_unmet_heat()` counts the standing loss below the floor", {
     ),
     rep(0, 96)
   )
+})
+
+# Random schedules around the comfort floor, from gaps below a rounding step to
+# whole kWh, with slots without demand. `loss = 0` and `Tcap = 0` in some.
+random_unmet_cases <- function(n_cases, loss = NULL, Tcap = NULL, cop = NULL) {
+  set.seed(20261217)
+  lapply(seq_len(n_cases), function(i) {
+    n <- sample(3:60, 1)
+    top <- if (is.null(Tcap)) round(runif(1, 0.1, 3), 1) else Tcap
+    args <- list(
+      power = ifelse(runif(n) < 0.8, 0, round(runif(n), 2)),
+      heat_demand = ifelse(
+        runif(n) < 0.5, 0,
+        round(runif(n, 0, sample(c(0.03, 0.05, 0.3, 3), 1)), sample(2:3, 1))
+      ),
+      cop = if (is.null(cop)) sample(c(1, 2.5, 3, 4, 5), 1) else cop,
+      init = min(top, 1),
+      Tcap = top,
+      SOCmin = 100,
+      loss = if (is.null(loss)) runif(1, 0.01, sample(c(0.3, 3), 1)) else loss,
+      time_resolution = sample(c(15, 60), 1)
+    )
+    dt <- args$time_resolution / 60
+    tol <- 0.005 * args$cop * dt
+    list(
+      args = args,
+      dt = dt,
+      # The most a slot carries over, in kW
+      carry = max(tol / dt, 0.01),
+      unmet = do.call(get_tank_unmet_heat, args),
+      before = tank_unmet_heat_1_30(
+        args$power, args$heat_demand, rep(args$cop, n), args$init,
+        (1 - args$loss / 100)^dt, dt, rep(0, n),
+        Smin = top, tol = tol
+      )
+    )
+  })
+}
+
+test_that("without standing loss the unmet heat is that of 1.30.0", {
+  cases <- random_unmet_cases(1000, loss = 0)
+  expect_true(all(vapply(cases, function(x) identical(x$unmet, x$before), NA)))
+  expect_gt(sum(vapply(cases, function(x) sum(x$unmet), 0)), 0)
+})
+
+test_that("unmet heat never exceeds the heat demand, nor the total of 1.30.0", {
+  cases <- random_unmet_cases(4000)
+  worst <- function(f) max(vapply(cases, f, 0))
+  # The inputs tell the two definitions apart
+  expect_gt(worst(function(x) sum(x$before - x$unmet)), 0.1)
+  # None in a slot without demand
+  expect_equal(worst(function(x) max(x$unmet[x$args$heat_demand == 0], 0)), 0)
+  # A slot exceeds its demand by at most the gap carried into it, and the sum
+  # up to any slot never exceeds the demand up to it
+  expect_lte(worst(function(x) max(x$unmet - x$args$heat_demand) - x$carry), 1e-9)
+  expect_lte(worst(function(x) max(cumsum(x$unmet - x$args$heat_demand))), 1e-9)
+  # The sum up to any slot never exceeds the one of 1.30.0. A single slot may,
+  # as a carried gap that 1.30.0 counted in a slot without demand now counts
+  # in the next one with demand: by less than twice the gap a slot carries
+  expect_lte(worst(function(x) max(cumsum(x$unmet - x$before))), 1e-9)
+  excess <- function(x) max(x$unmet - x$before)
+  expect_lt(worst(function(x) excess(x) - 2 * x$carry), -1e-9)
+  expect_gt(worst(excess), 0)
+  # At a COP of 2 or less that is one step of 0.01 kW
+  cases <- random_unmet_cases(2000, cop = 2)
+  expect_equal(worst(excess), 0.01)
+})
+
+test_that("with standing loss a slot counts its drop up to its demand", {
+  # 4 kWh below a 5 kWh floor, losing 10 % per hour (0.4 kWh)
+  unmet <- function(power, heat_demand, loss = 10) {
+    get_tank_unmet_heat(
+      power, heat_demand, 1, init = 4, Tcap = 5, SOCmin = 100, loss = loss
+    )
+  }
+  # The loss on top of an unserved demand: the demand caps it
+  expect_equal(unmet(0, 1), 1)
+  # A demand served in part, the drop of 0.7 kWh within the demand of 1
+  expect_equal(unmet(0.7, 1), 0.7)
+  # A demand served in full, with the loss alone lowering the level
+  expect_equal(unmet(1, 1), 0.4)
+  expect_equal(unmet(0.1, 0.1), 0.1)
+  # No demand, and a level that rises
+  expect_equal(unmet(0, 0), 0)
+  expect_equal(unmet(2, 1), 0)
+  # A day without demand between two with it
+  demand <- rep(c(0.05, 0, 0.05), each = 24)
+  expect_equal(unmet(rep(0, 72), demand, loss = 1), demand)
+})
+
+test_that("a tank that holds nothing leaves unmet what is not served", {
+  for (x in random_unmet_cases(200, Tcap = 0)) {
+    expect_identical(x$unmet, x$before)
+  }
+  expect_equal(
+    get_tank_unmet_heat(
+      c(0, 0.5, 1, 0), c(2, 2, 2, 0), 2, init = 0, Tcap = 0, SOCmin = 0, loss = 1
+    ),
+    c(2, 1, 0, 0)
+  )
+})
+
+test_that("a gap carried into slots without demand counts in the next with demand", {
+  # 12 Wh of demand every other hour, all from below the floor, and 4 Wh of
+  # standing loss per hour. At a COP of 4 a gap of 20 Wh is carried: 1.30.0
+  # passed it mostly in the hours without demand.
+  demand <- c(0.019, rep(c(0.012, 0), 100))
+  n <- length(demand)
+  unmet <- get_tank_unmet_heat(
+    rep(0, n), demand, 4, init = 200, Tcap = 200, SOCmin = 100, loss = 0.002
+  )
+  before <- tank_unmet_heat_1_30(
+    rep(0, n), demand, rep(4, n), 200, 1 - 0.002 / 100, 1, rep(0, n),
+    Smin = 200, tol = 0.02
+  )
+  expect_lt(sum(before[demand > 0]), 0.4)
+  expect_gt(sum(before), 2)
+  expect_identical(unmet[demand == 0], rep(0, 100))
+  # All of the demand is there, but for the gap still carried
+  expect_lte(sum(unmet), sum(demand))
+  expect_gte(sum(unmet), sum(demand) - 0.02)
 })
 
 test_that("`get_tank_unmet_heat()` follows its definition and validates its inputs", {
@@ -2422,11 +2542,11 @@ test_that("an idle tank cools below its floor, and the next demand brings it bac
       expect_identical(as.numeric(P[idle]), rep(0, n_idle))
       level <- tank_path(P, d, init = 4.1, loss = 0.5, resolution = 15)
       expect_equal(level[n_idle + 1], start, tolerance = 1e-12)
-      # The standing loss from below the floor is unmet heat by its
-      # definition; the demand itself is served in full
-      unmet <- attr(P, "unmet_heat_kw")
-      expect_equal(sum(unmet[idle]) / 4, 4 - start, tolerance = 0.02)
-      expect_equal(unmet[-idle], rep(0, 96))
+      # The tank loses 4 - start kWh from below its floor, but no demand goes
+      # unserved: none of it is unmet heat, and no message says so
+      expect_lt(start, 4 - 1.5)
+      expect_identical(attr(P, "unmet_heat_kw"), rep(0, n_idle + 96))
+      expect_false(any(grepl("unmet_heat_kw", messages)))
       list(P = P[-idle], level = level[-idle][-1], soft = sum(grepl("soft floor", messages)))
     }
     # A compressor that refills the floor in one slot does so in the first,

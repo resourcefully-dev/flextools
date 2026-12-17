@@ -234,3 +234,41 @@ two_store_days <- function(space, dhw) {
   d$flexible_dhw <- d$heat_demand_dhw / 2.5
   dplyr::select(d, -heat_demand, -cop, -flexible)
 }
+
+
+# `tank_unmet_heat()` as it was in flextools 1.30.0, which counted the
+# standing loss below the comfort floor as unmet heat, also without demand.
+# Kept to compare with: never update it.
+tank_unmet_heat_1_30 <- function(
+  power,
+  heat_demand,
+  cop,
+  init,
+  k,
+  dt,
+  backup,
+  Smin,
+  tol = 0
+) {
+  n <- length(power)
+  unmet <- numeric(n)
+  # Heat given from below the floor and not counted yet: a gap within a
+  # rounding step waits here, and the level climbing back takes it back, so a
+  # rounding wiggle counts nothing while a slow drain (a standing loss of a
+  # few Wh per slot) adds up
+  pending <- 0
+  s <- init
+  for (t in seq_len(n)) {
+    s_raw <- k * s + (cop[t] * power[t] + backup[t] - heat_demand[t]) * dt
+    # Below the floor, and below the inlet temperature (not served at all).
+    # The standing loss below the floor is heat the tank gives too.
+    pending <- max(pending + min(Smin, s) - min(Smin, s_raw), 0)
+    if (pending > tol) {
+      # Down to 2 decimals, the rest carried, so the slots add up
+      unmet[t] <- floor(pending / dt * 100 + 1e-9) / 100
+      pending <- max(pending - unmet[t] * dt, 0)
+    }
+    s <- if (s_raw < -tol) 0 else s_raw
+  }
+  round(unmet, 2)
+}

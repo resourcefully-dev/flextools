@@ -16,7 +16,7 @@ Function `add_tank_optimization()` optimizes a **heat pump that charges one ther
 * Minimize the energy cost, with `opt_objective = "cost"` (LP, [HiGHS](https://highs.dev/), or QP when `lambda > 0`)
 * Minimize a weighted combination of net power and cost, with a numeric `opt_objective` between `0` and `1` (QP)
 
-The tank plays the role of the battery: it stores heat, so the compressor can run when electricity is cheap or locally produced, and the tank delivers the heat later. On top of the compressor, the heat pump can have a **resistive backup heater** (or, for a hybrid heat pump, a **gas backup**), and the comfort floor of the tank is **soft**: when neither the compressor nor the backup heater can keep the tank above it, the tank keeps giving heat below its comfort temperature, down to the temperature of the inlet water, and the optimization reports that heat as **unmet heat** instead of failing. In this article, we'll cover the tank model, the backup heater and the soft comfort floor, followed by a worked example.
+The tank plays the role of the battery: it stores heat, so the compressor can run when electricity is cheap or locally produced, and the tank delivers the heat later. On top of the compressor, the heat pump can have a **resistive backup heater** (or, for a hybrid heat pump, a **gas backup**), and the comfort floor of the tank is **soft**: when neither the compressor nor the backup heater can keep the tank above it, the tank keeps giving heat below its comfort temperature, down to the temperature of the inlet water, and the optimization reports the heat demand served that way, or not at all, as **unmet heat** instead of failing. In this article, we'll cover the tank model, the backup heater and the soft comfort floor, followed by a worked example.
 
 
 # Tank model
@@ -232,21 +232,23 @@ Without a soft floor, a window where the compressor and the backup heater cannot
 * the depth below the floor, $D_t \ge T_{cap} \frac{SOC_{min}}{100} - S_t$, priced at $20h / \Delta t$ per kWh and slot;
 * the end condition $S_T \ge S_0$ missed by $R \ge 0$ at the same price, so that a tank that has been drained does not have to be refilled by the end of the window at any cost.
 
-**Every window has a solution** then. The **unmet heat** $U_t$ is the **heat that would have been required to keep the tank at least at its comfort floor**: the extra heat that, added in slot $t$, would have stopped the temperature from falling below the comfort temperature (or further below it). It is a missing energy, not a measure of discomfort: it is positive while the temperature is falling below the floor, and 0 again as soon as it stops falling, even if the tank is still below the floor while it warms back up. Its total is the extra heat a larger heat pump or backup heater would have had to deliver. With $\tilde S_t = S_{t-1} (1 - l/100)^{\Delta t} + (COP_t P_t + B_t - Q_t) \Delta t$ the level the balance asks for (and $S_t = \max(\tilde S_t, 0)$ the level the tank reaches):
+**Every window has a solution** then. The **unmet heat** $U_t$ is the **heat demand that is not served at the comfort floor**: the demand the tank gives from below the comfort temperature, and the demand it cannot serve at all once it is at the inlet temperature. It is a missing energy, not a measure of discomfort: it is positive while the demand takes the temperature down below the floor, and 0 again as soon as the temperature stops falling, even if the tank is still below the floor while it warms back up. With $\tilde S_t = S_{t-1} (1 - l/100)^{\Delta t} + (COP_t P_t + B_t - Q_t) \Delta t$ the level the balance asks for (and $S_t = \max(\tilde S_t, 0)$ the level the tank reaches):
 
 $$
-U_t \, \Delta t = \max\left(0,\; \min\left(T_{cap} \frac{SOC_{min}}{100},\; S_{t-1} (1 - l/100)^{\Delta t}\right) - \tilde S_t\right)
+U_t \, \Delta t = \min\left(Q_t \, \Delta t,\; \max\left(0,\; \min\left(T_{cap} \frac{SOC_{min}}{100},\; S_{t-1}\right) - \min\left(T_{cap} \frac{SOC_{min}}{100},\; \tilde S_t\right)\right)\right)
 $$
 
-The first term covers the heat the tank gives from below its floor, and the part of $\tilde S_t$ below 0 the demand it cannot serve at all once it is at the inlet temperature. Standing losses below the floor are not counted.
+The second term is the drop of the level below the floor, where the part of $\tilde S_t$ below 0 is the demand the tank cannot serve at all. The first caps it at the heat demand of the slot, so **a slot without heat demand has no unmet heat**: the heat that the standing loss takes from below the floor is not a demand left unserved. Gaps smaller than a rounding step of the power are carried to the next slots, and count in a slot with heat demand once they add up beyond it.
 
-So in terms of temperature: the backup heater runs when, with the compressor at full power, the temperature of the tank would drop below the comfort floor; and **heat is unmet when, even with the backup heater, the temperature drops below the comfort floor**, by as much heat as it would have taken to keep it there. The temperature keeps falling with the demand, to the inlet temperature at most. The unmet heat is a report: it is not part of the heat balance of the tank.
+This is the unmet heat that is reported. The message printed for a window solved with the soft floor gives the solver's own amount, which only counts the demand not served at the inlet temperature, so it can be lower.
+
+So in terms of temperature: the backup heater runs when, with the compressor at full power, the temperature of the tank would drop below the comfort floor; and **heat is unmet when, even with the backup heater, the demand takes the temperature below the comfort floor**, by as much of the demand as was served from below it or not at all. The temperature keeps falling with the demand, to the inlet temperature at most. The unmet heat is a report: it is not part of the heat balance of the tank.
 
 The soft floor only enters the problem of a window when the window has no solution that holds the floor. So, without a backup heater and with a band that the compressor can hold, the problem is exactly the one without it.
 
 ## Windows without heat demand
 
-A tank is never charged when it has no heat to deliver. Where the heat demand is 0 in every slot of a window (a space-heating tank in summer), the tank is idle: it is left out of the problem, with no compressor and no backup power, and its level only follows its standing loss, also below its comfort floor. A PV surplus, a negative price or an export capacity does not charge it. With several stores behind one compressor, the others are still optimized, over the stores that are left; a window with no store left is not solved. A tank with a house behind it is idle only where the house may not hold heat for later demand either.
+A tank is never charged when it has no heat to deliver. Where the heat demand is 0 in every slot of a window (a space-heating tank in summer), the tank is idle: it is left out of the problem, with no compressor and no backup power, and its level only follows its standing loss, also below its comfort floor. That loss is not unmet heat, since there is no demand to serve. A PV surplus, a negative price or an export capacity does not charge it. With several stores behind one compressor, the others are still optimized, over the stores that are left; a window with no store left is not solved. A tank with a house behind it is idle only where the house may not hold heat for later demand either.
 
 ## Soft grid capacities
 
@@ -276,7 +278,7 @@ Each kW and slot of slack costs the same, so where the heat pump cannot avoid gr
 |---|---|
 | `backup_kw` | Power of the backup heater $B_t$ (kW electric, which is also kW thermal). 0 without a backup heater |
 | `gas_backup_kw` | Only with `Pg > 0`: heat of the gas backup $H_t$ (kW thermal, not electricity) |
-| `unmet_heat_kw` | Unmet heat $U_t$ (kW thermal): the heat that would have been required in each slot to keep the tank at least at its comfort floor. Positive while the temperature falls below the floor, 0 while it warms back up |
+| `unmet_heat_kw` | Unmet heat $U_t$ (kW thermal): the heat demand of each slot that is served from below the comfort floor, or not at all. At most the heat demand, 0 where there is none or while the tank warms back up |
 | `house_heat_kw` | Only with a house: heat the tank passes to the house $F_t$ (kW thermal), the tank's demand |
 | `house_level_kwh` | Only with a house: level of the house $R$ at the start of each slot (kWh thermal above its setpoint) |
 
@@ -421,7 +423,7 @@ daily_totals(results)
 plot_tank(results)
 ```
 
-On the first and the last day, the compressor heats the tank up to 55 °C during the cheapest hours before each peak, and the tank covers the peaks without dropping below 30 °C. On the cold morning the tank starts full, and the compressor runs at full power through the peak, but the temperature falls below the comfort floor at around 08:00 and down to the inlet temperature (20 °C) at around 09:00, where the tank gives no more heat. The **unmet heat** is the heat that would have been needed to keep the tank at 30 °C: the heat the tank gives below 30 °C, and the demand it cannot serve at all at 20 °C. It follows how fast the temperature falls below the floor, not how far below it is: it ends when the temperature stops falling, at the end of the peak, while the compressor is still bringing the tank back above its floor.
+On the first and the last day, the compressor heats the tank up to 55 °C during the cheapest hours before each peak, and the tank covers the peaks without dropping below 30 °C. On the cold morning the tank starts full, and the compressor runs at full power through the peak, but the temperature falls below the comfort floor at around 08:00 and down to the inlet temperature (20 °C) at around 09:00, where the tank gives no more heat. The **unmet heat** is the heat demand not served at 30 °C: the demand the tank serves from below 30 °C, and the demand it cannot serve at all at 20 °C. It follows how fast the temperature falls below the floor, not how far below it is: it ends when the temperature stops falling, at the end of the peak, while the compressor is still bringing the tank back above its floor.
 
 ## With a backup heater
 
@@ -444,6 +446,6 @@ daily_totals(results_backup)
 plot_tank(results_backup)
 ```
 
-The compressor runs as before, and the **backup heater switches on** when the compressor at full power can no longer keep the tank above the comfort floor during the cold morning. The optimization looks ahead: it starts the backup heater as soon as the peak starts, rather than when the tank reaches 30 °C, because the heat it adds early is kept in the tank for later. The tank now reaches its comfort floor later, at around 08:45, and **only then is heat unmet**: the tank cools to about 24 °C, and the unmet heat is the heat that, on top of the compressor and the backup heater, would have kept it at 30 °C. It stops when the temperature reaches its lowest point. Right after the peak, the backup heater keeps running with the compressor until the tank is back above its floor. On the first and the last day the compressor suffices, and the backup heater stays off even though it could run in cheaper hours.
+The compressor runs as before, and the **backup heater switches on** when the compressor at full power can no longer keep the tank above the comfort floor during the cold morning. The optimization looks ahead: it starts the backup heater as soon as the peak starts, rather than when the tank reaches 30 °C, because the heat it adds early is kept in the tank for later. The tank now reaches its comfort floor later, at around 08:45, and **only then is heat unmet**: the tank cools to about 24 °C, and the unmet heat is the part of the demand that, on top of the compressor and the backup heater, it serves from below 30 °C. It stops when the temperature reaches its lowest point. Right after the peak, the backup heater keeps running with the compressor until the tank is back above its floor. On the first and the last day the compressor suffices, and the backup heater stays off even though it could run in cheaper hours.
 
 With a larger backup heater (e.g. `Pb = 3`), the tank stays above its floor and the unmet heat disappears altogether.

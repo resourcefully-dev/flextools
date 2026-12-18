@@ -15,7 +15,7 @@ documentation website."><meta property="og:image" content="https://resourcefully
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -78,7 +78,9 @@ the formulation of the optimization problems in the
 <span>  energy_max <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  include_log <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  show_progress <span class="op">=</span> <span class="cn">FALSE</span>,</span>
-<span>  lambda <span class="op">=</span> <span class="fl">0</span></span>
+<span>  lambda <span class="op">=</span> <span class="fl">0</span>,</span>
+<span>  allow_interruptions <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"volume"</span>, <span class="st">"peak"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -88,7 +90,9 @@ the formulation of the optimization problems in the
 
 <dl><dt id="arg-sessions">sessions<a class="anchor" aria-label="anchor" href="#arg-sessions"></a></dt>
 <dd><p>tibble, sessions data set containig the following variables:
-<code>"Session"</code>, <code>"Timecycle"</code>, <code>"Profile"</code>, <code>"ConnectionStartDateTime"</code>, <code>"ConnectionHours"</code>, <code>"Power"</code> and <code>"Energy"</code>.</p></dd>
+<code>"Session"</code>, <code>"Timecycle"</code>, <code>"Profile"</code>, <code>"ConnectionStartDateTime"</code>, <code>"ConnectionHours"</code>, <code>"Power"</code> and <code>"Energy"</code>.
+It can also carry an <code>"Efficiency"</code> column, the charging efficiency of each
+session (see Details).</p></dd>
 
 
 <dt id="arg-opt-data">opt_data<a class="anchor" aria-label="anchor" href="#arg-opt-data"></a></dt>
@@ -176,7 +180,8 @@ scheduler never curtails, postpones or interrupts a session below it, and the
 setpoint optimization may drop energy down to it - and no further - when the
 grid capacity cannot fit <code>energy_max</code>. When even this minimum does not fit,
 the grid capacity is relaxed only as far as the minimum-energy profile needs,
-so the minimum is delivered at the expense of the capacity.</p></dd>
+so the minimum is delivered at the expense of the capacity (see
+<code>minimize_grid_congestion</code> for what the cost then does).</p></dd>
 
 
 <dt id="arg-energy-max">energy_max<a class="anchor" aria-label="anchor" href="#arg-energy-max"></a></dt>
@@ -197,6 +202,50 @@ Lower it to save energy or cost. Must be higher than 0 and at least <code>energy
 <dt id="arg-lambda">lambda<a class="anchor" aria-label="anchor" href="#arg-lambda"></a></dt>
 <dd><p>numeric, penalty on change for the flexible load.</p></dd>
 
+
+<dt id="arg-allow-interruptions">allow_interruptions<a class="anchor" aria-label="anchor" href="#arg-allow-interruptions"></a></dt>
+<dd><p>logical, whether <code>method = "curtail"</code> may stop
+sessions (default <code>FALSE</code>, ignored by the other methods). With <code>FALSE</code>, a
+session curtailed down to <code>charging_power_min</code> keeps charging at it however
+far the setpoint is below, so with a minimum above 0 it never pauses. With
+<code>TRUE</code>, a time slot first curtails every flexible session down to its
+minimum, as with <code>FALSE</code>, and when that is not enough for the import
+capacity it stops sessions (power 0) one at a time until the slot is within
+the <code>import_capacity</code> of <code>opt_data</code> (with the <code>static</code> load, <code>production</code>
+and the other profiles as planned), or at or below the setpoint where that
+is higher. The curtailing follows the setpoint, the stops only the
+capacity: a "grid" setpoint that spreads a fleet over the night below one
+session's minimum would otherwise stop every session in every slot and push
+their charge to the end of the connections. Without an <code>import_capacity</code>
+(or <code>grid_capacity</code>) no session is stopped. It stops them in the order of <code>method = "interrupt"</code> (most energy charged
+first, then the latest arrival, then the most connection hours left), and
+only those that <code>"interrupt"</code> could stop: a session that could no longer
+charge its <code>energy_min</code> share at nominal power in the rest of its
+connection is never stopped. When the last stop frees more power than the
+slot needs, the sessions still charging take it back, so every slot power
+is 0 or between <code>charging_power_min</code> and the nominal power, except in a
+session's last charging slot (the tail of its charge). An 11 kW session of
+11 kWh with a minimum of 4 kW and an import capacity of 0 kW for four hours
+charges 0 kW there and 11 kW after, where with <code>FALSE</code> it charges 4 kW
+there. With <code><a href="schedule_sessions.html">schedule_sessions()</a></code> and a setpoint given directly, there is
+no capacity and the sessions stop down to the setpoint.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, how the <code>"cost"</code> and combined
+setpoints treat a grid capacity a window cannot meet, as in
+<code><a href="optimize_demand.html">optimize_demand()</a></code>:</p><ul><li><p><code>"volume"</code> (default): the profile is planned at <code>energy_min</code> and each
+capacity raised to what that needs, also where only the rest of the site
+is above it, and the price decides alone up to there. The results of
+flextools 1.28.1.</p></li>
+<li><p><code>"peak"</code>: the fewest kWh above the capacities first, then the lowest
+highest step, then as much energy as fits (up to <code>energy_max</code>), then the
+objective. Energy is dropped, down to <code>energy_min</code> and no further, only
+where that leaves fewer kWh above a capacity: cars next to a building
+that breaks it alone keep their energy if they can charge at another
+time. A weight of 0 or 1 is the <code>"cost"</code> or <code>"grid"</code> objective.</p></li>
+</ul><p><code>"grid"</code>, <code>"capacity"</code> and <code>"none"</code> give the same result with either.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -209,6 +258,13 @@ into one part per window before scheduling (energy shared by connection
 time), so the sessions schedule carries a <code>Part</code> column and such a session
 returns several rows per part; its delivered energy is the sum of its rows'
 <code>Energy</code> grouped by <code>Session</code>.</p>
+<p>With an <code>Efficiency</code> column in <code>sessions</code>, every row's <code>Energy</code> (and
+<code>EnergyToCharge</code>) is what reached the battery, and two more columns carry
+the row's losses in kWh: <code>ChargingLosses</code> (grid-side energy charged minus
+what reached the battery) and <code>DischargeLosses</code> (always 0 here, see
+<code><a href="smart_v2g.html">smart_v2g()</a></code>). A row's grid-side energy is <code>Energy + ChargingLosses</code>. The
+<code>setpoints</code> and <code>demand</code> are grid-side power. Without the column the
+sessions schedule has neither loss column, as up to version 1.23.0.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
@@ -219,10 +275,14 @@ There are four different optimization objectives implemented by this function:</
 the flexible load and the amount of imported power from the grid.
 If <code>production</code> is not found in <code>opt_data</code>, only a peak shaving objective
 will be considered.</p></li>
-<li><p>Minimize capacity violations (<code>opt_objective = "capacity"</code>): minimizes only
-the load slices that exceed the grid capacity limits (<code>import_capacity</code> or
-<code>export_capacity</code> in <code>opt_data</code>), leaving the rest of the load profile
-unchanged. Falls back to grid objective when the capacity slice is infeasible.</p></li>
+<li><p>Minimize capacity violations (<code>opt_objective = "capacity"</code>): moves only
+the slice of the load that a breach of the grid capacity limits
+(<code>import_capacity</code> or <code>export_capacity</code> in <code>opt_data</code>) needs, and places it
+with the grid objective, leaving the rest of the load profile unchanged. A
+window within its limits is left unchanged. When the breach cannot be
+removed, the slice brings the excess down as far as the flexibility allows
+(largest excess first), and no slot ends up beyond its limit by more than in
+the original profile.</p></li>
 <li><p>Minimize the energy cost (<code>opt_objective = "cost"</code>): minimizes the energy cost.
 In this case, the columns
 <code>grid_capacity</code>, <code>price_imported</code>, <code>price_exported</code>,
@@ -243,6 +303,18 @@ connected (and <code>load_capacity</code>), and, at every time slot, at least th
 <code>energy_min</code> share of the energy of the sessions that have already
 departed. Energy owed to a car leaving early is therefore never postponed
 into the slots of the cars that stay longer.</p>
+<p>The <code>sessions</code> tibble can carry an <code>Efficiency</code> column, the charging
+efficiency of each session as a fraction in (0, 1] (for example 0.9 for an
+AC charger losing 10 %). It is fixed per session, whatever the power. A
+session's <code>Energy</code> is what reaches its battery and its <code>Power</code> is drawn from
+the grid, so at <code>Power</code> its battery gains <code>Power * Efficiency</code>: it needs
+<code>Energy / Efficiency</code> from the grid and charges for <code>Energy / (Power * Efficiency)</code> hours at full power. The setpoints and the scheduler work in
+grid-side power and energy, so every method, the <code>energy_min</code> and
+<code>energy_max</code> shares and the grid capacities apply to the grid-side energy
+<code>Energy / Efficiency</code>. A 10 kWh session at 0.9 draws 11.11 kWh from the
+grid and is returned with <code>Energy</code> 10 and <code>ChargingLosses</code> 1.11. Without
+the column every session is lossless (<code>Efficiency = 1</code>). An <code>Efficiency</code>
+that is NA, at or below 0 or above 1 is an error naming the sessions.</p>
     </div>
 
     <div class="section level2">

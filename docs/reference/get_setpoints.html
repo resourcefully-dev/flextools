@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -59,7 +59,8 @@
 <span>  <span class="va">opt_objective</span>,</span>
 <span>  <span class="va">lambda</span>,</span>
 <span>  energy_min <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>  energy_max <span class="op">=</span> <span class="fl">1</span></span>
+<span>  energy_max <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="st">"volume"</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -90,6 +91,11 @@
 <dt id="arg-energy-min-energy-max">energy_min, energy_max<a class="anchor" aria-label="anchor" href="#arg-energy-min-energy-max"></a></dt>
 <dd><p>numeric, minimum and maximum share (between 0
 and 1) of each profile's energy the setpoint must carry. See
+<code><a href="smart_charging.html">smart_charging()</a></code>.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, <code>"volume"</code> or <code>"peak"</code>. See
 <code><a href="smart_charging.html">smart_charging()</a></code>.</p></dd>
 
 </dl></div>

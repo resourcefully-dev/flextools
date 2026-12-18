@@ -9,7 +9,7 @@ documentation website."><meta property="og:image" content="https://resourcefully
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -70,7 +70,8 @@ documentation website."><meta property="og:image" content="https://resourcefully
 <span>  lambda <span class="op">=</span> <span class="fl">0</span>,</span>
 <span>  charge_eff <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  discharge_eff <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>  cycle_cost <span class="op">=</span> <span class="fl">0</span></span>
+<span>  cycle_cost <span class="op">=</span> <span class="fl">0</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"volume"</span>, <span class="st">"peak"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -96,11 +97,17 @@ the battery meets the capacity first and optimises second.</p>
 the battery operates at its limit and a warning is emitted once. The result
 is still guaranteed never to be worse than the profile without a battery, and
 slots that can meet their capacity remain strictly capped. The unavoidable
-miss is <em>concentrated</em>: the capacity is met exactly for as many slots as the
-battery's energy covers, rather than spread thinly so that every slot ends
-marginally over. Both leave the same volume unserved, but only the former
+miss is <em>concentrated</em> by default: the capacity is met exactly for as many
+slots as the battery's energy covers, rather than spread thinly so that every
+slot ends marginally over. Both leave the same volume unserved, but only the former
 reduces the number of slots in violation (see <code><a href="get_energy_kpis.html">get_energy_kpis()</a></code>'s
-<code>congestion_time</code>).</p></dd>
+<code>congestion_time</code>).</p>
+<p>Under <code>"cost"</code> the congestion is not concentrated: every kW and slot above
+a capacity costs the same, so by default the solver is indifferent to how
+the congestion is spread, and with flat prices it may leave the battery
+idle at the window's highest step and discharge at lower ones.
+<code>minimize_grid_congestion = "peak"</code> makes it lower the highest step first
+(see <code>minimize_grid_congestion</code>).</p></dd>
 
 
 <dt id="arg-opt-objective">opt_objective<a class="anchor" aria-label="anchor" href="#arg-opt-objective"></a></dt>
@@ -138,7 +145,14 @@ minimise the peak itself.</p></dd>
 
 
 <dt id="arg-socini">SOCini<a class="anchor" aria-label="anchor" href="#arg-socini"></a></dt>
-<dd><p>numeric, initial State-of-Charge (%). Defaults to <code>SOCmin</code>.</p></dd>
+<dd><p>numeric, initial State-of-Charge (%). Defaults to <code>SOCmin</code>.
+Every window starts and ends at <code>SOCini</code>, except under <code>"cost"</code>, and under
+<code>"grid"</code> and the weights with <code>minimize_grid_congestion = "peak"</code>: there
+each window starts where the previous one ended and <code>SOCini</code> is the
+reference it returns to. A window that cannot meet <code>import_capacity</code> or
+<code>export_capacity</code> may end below (or above) it to lower the breach, and the
+next windows charge (or discharge) back to it where they can. Meeting the
+capacities outranks the return, which outranks the objective.</p></dd>
 
 
 <dt id="arg-window-days">window_days<a class="anchor" aria-label="anchor" href="#arg-window-days"></a></dt>
@@ -176,6 +190,45 @@ and rated for <code>n</code> cycles has <code>cycle_cost = p * Bcap / n</code>. 
 penalty on battery discharge so the optimizer trades off energy cost
 savings against battery wear. When positive, the problem is solved as a
 pure LP (no binary variables) which is substantially faster than the default MILP.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, what the battery minimises of
+the grid congestion it cannot avoid, that is of the net flow above
+<code>import_capacity</code> or <code>export_capacity</code>. Under <code>"cost"</code>:</p><ul><li><p><code>"volume"</code> (default): the kWh above the capacity. Each kW and slot of
+congestion costs a penalty far above any energy price, and that is
+all: the battery removes as many kWh of congestion as it can, but
+among the ways of doing so it is indifferent to which steps it shaves.
+With flat prices it may sit idle at the window's highest step and
+discharge at lower ones. The results of flextools 1.27.0.</p></li>
+<li><p><code>"peak"</code>: the kWh above the capacity first, then the height of the
+highest step. On top of the penalty, the window's highest congestion
+step costs <code>0.1</code> times it per kW, so the battery takes the same kWh off
+the highest steps first and the congestion is cut to one level across
+the slots it spans (water-filling); the energy cost comes after both.
+Use it where the height of the congestion matters, such as a
+transformer's thermal limit. It costs one variable plus one row per
+slot that may be congested, only in windows that have one: the solve
+time does not move on the LP or on the MILP. The price is the number
+of congested slots (<code>congestion_time</code>), which goes up, as every
+congested step ends a little over instead of some being cleared. Only
+the highest step of each window is priced, so a second, lower
+congestion episode in the same window is spread as with <code>"volume"</code>
+below that level.</p></li>
+</ul><p><code>"grid"</code> concentrates the congestion on as few slots as possible with
+<code>"volume"</code> (see above). With <code>"peak"</code> it leaves the same kWh above the
+capacity with the lowest highest step, and flattens the profile within
+that. <code>"capacity"</code> accepts <code>"peak"</code> and gives the same result with either:
+it always concentrates.</p>
+<p>With <code>"volume"</code>, <code>"grid"</code> and the weights end every window at <code>SOCini</code>, so
+the battery cannot help in a window without room under the capacities to
+charge back. With <code>"peak"</code> such a window may end below (or above)
+<code>SOCini</code>, and the next ones return to it (see <code>SOCini</code>).</p>
+<p>With <code>"volume"</code> a weight between 0 and 1 leaves the battery idle in any
+window whose static net flow is above a capacity in some slot: such a
+window has no solution there. With <code>"peak"</code> the battery works in it as
+under <code>"grid"</code>, with the weighted objective within the least kWh and the
+lowest highest step.</p></dd>
 
 </dl></div>
     <div class="section level2">

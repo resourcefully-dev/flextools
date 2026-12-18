@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -64,7 +64,8 @@
 <span>  <span class="va">P</span>,</span>
 <span>  <span class="va">q</span>,</span>
 <span>  energy_ratio <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">)</span>,</span>
-<span>  cumsum_min <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  cumsum_min <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="st">"volume"</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -125,6 +126,12 @@ load at each slot (in the units of <code>LF</code>): the energy owed to the sess
 that have departed by then (see <code><a href="get_flex_envelope.html">get_flex_envelope()</a></code>). Only applies to
 <code>direction = "forward"</code>, and is capped at <code>cumsum(LF)</code> so the original
 profile stays feasible.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, <code>"volume"</code> or <code>"peak"</code>: how a
+window that cannot meet its grid capacities is solved, for the objectives
+priced on the grid flows (see <code><a href="optimize_demand.html">optimize_demand()</a></code>).</p></dd>
 
 </dl></div>
     <div class="section level2">

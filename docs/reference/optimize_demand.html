@@ -9,7 +9,7 @@ documentation website."><meta property="og:image" content="https://resourcefully
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -63,7 +63,8 @@ documentation website."><meta property="og:image" content="https://resourcefully
 <span>  window_days <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  window_start_hour <span class="op">=</span> <span class="fl">0</span>,</span>
 <span>  flex_window_hours <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  lambda <span class="op">=</span> <span class="fl">0</span></span>
+<span>  lambda <span class="op">=</span> <span class="fl">0</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"volume"</span>, <span class="st">"peak"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -105,9 +106,10 @@ a number between <code>0</code> and <code>1</code> to perform combined optimizat
 where <code>0 == "cost"</code> and <code>1 == "grid"</code>.
 The <code>"capacity"</code> objective minimizes the amount of flexible demand that
 needs to be moved to respect <code>import_capacity</code> and <code>export_capacity</code>,
-then applies the grid-minimizing formulation only to that moved slice.
-If that constrained problem is infeasible, grid limits are removed for the
-affected optimization window.</p></dd>
+then applies the grid-minimizing formulation only to that moved slice. A
+window within its capacities is left unchanged. When a breach cannot be
+removed, the slice brings the excess down as far as the flexibility allows,
+never beyond the original profile's.</p></dd>
 
 
 <dt id="arg-direction">direction<a class="anchor" aria-label="anchor" href="#arg-direction"></a></dt>
@@ -135,6 +137,25 @@ It must be lower than <code>window_days*24</code> hours.</p></dd>
 
 <dt id="arg-lambda">lambda<a class="anchor" aria-label="anchor" href="#arg-lambda"></a></dt>
 <dd><p>numeric, penalty on change for the flexible load.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, what <code>"cost"</code> and numeric weights
+do in a window that cannot keep the net flow within <code>import_capacity</code> or
+<code>export_capacity</code>:</p><ul><li><p><code>"volume"</code> (default): each capacity is raised to what the original
+profile needs and the same objective is solved again, so the price
+decides alone up to there. Load may stay above a capacity where it could
+have come down. The results of flextools 1.28.1.</p></li>
+<li><p><code>"peak"</code>: the capacities stay in the problem. The window is left with the
+fewest kWh above them the flexibility allows, then with the lowest
+highest step, and the objective decides only among the schedules that do
+both. Only the highest step of each window counts, not a second, lower
+one.</p></li>
+</ul><p>With both values no slot ends further above a capacity than the original
+profile, the slots within their capacity stay within it, and a window that
+can meet its capacities is solved the same. <code>"grid"</code> and <code>"capacity"</code> take
+the load off the highest steps already and give the same result with
+either.</p></dd>
 
 </dl></div>
     <div class="section level2">

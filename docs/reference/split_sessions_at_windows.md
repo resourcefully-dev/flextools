@@ -10,7 +10,12 @@ with `Part = 1`.
 ## Usage
 
 ``` r
-split_sessions_at_windows(sessions, boundaries, time_resolution)
+split_sessions_at_windows(
+  sessions,
+  boundaries,
+  time_resolution,
+  charging_power_min = 0
+)
 ```
 
 ## Arguments
@@ -28,6 +33,11 @@ split_sessions_at_windows(sessions, boundaries, time_resolution)
 - time_resolution:
 
   numeric, minutes
+
+- charging_power_min:
+
+  numeric, minimum charging power in kW (default 0). Sessions below it
+  are split as uncontrolled.
 
 ## Value
 
@@ -54,3 +64,11 @@ the scheduler could do with it anyway. A session that arrives shortly
 before a boundary and stays long therefore moves whole into the next
 window. The charging features of every part are recomputed with
 [`evsim::adapt_charging_features()`](https://resourcefully-dev.github.io/evsim/reference/adapt_charging_features.html).
+
+A session whose nominal `Power` is below `charging_power_min` is never
+responsive and charges as uncontrolled, so its parts follow that charge
+instead: each part gets what nominal charging from arrival delivers in
+its window, and none is folded. Proportional shares would move energy
+past the boundary that the uncontrolled charge never had there: a 3.7 kW
+session of 22 kWh from 17:00 to 07:00 split at 06:00 would charge 1.57
+kWh at 06:00 instead of finishing at 22:57.

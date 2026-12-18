@@ -15,7 +15,7 @@ and the demand it cannot serve is unmet heat."><meta property="og:image" content
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -107,9 +107,9 @@ minutes)</p></dd>
 
 
 <dt id="arg-backup">backup<a class="anchor" aria-label="anchor" href="#arg-backup"></a></dt>
-<dd><p>numeric, backup heater power (kW electric = kW thermal):
-<code>attr(result, "backup_kw")</code> of <code><a href="add_tank_optimization.html">add_tank_optimization()</a></code>, or 0 without a
-backup heater</p></dd>
+<dd><p>numeric, backup heat (kW thermal): <code>attr(result, "backup_kw")</code> of <code><a href="add_tank_optimization.html">add_tank_optimization()</a></code> (a resistive heater, kW
+electric = kW thermal), or its <code>attr(result, "gas_backup_kw")</code> with a gas
+backup, or 0 without a backup</p></dd>
 
 </dl></div>
     <div class="section level2">

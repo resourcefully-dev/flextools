@@ -6,13 +6,29 @@ no kWh of compressor heat is worth more than it. For `"cost"` the
 marginal value is the highest absolute import or (clipped) export price;
 for `"grid"` the derivative of the squared net flow at its largest,
 `2 * (max|L - G| + Pc + Pb)`; a weight `w` mixes both as the objective
-does, and a ramping penalty adds its largest derivative
-`4 * lambda * Pc`.
+does, a ramping penalty adds its largest derivative `4 * lambda * Pc`,
+and the L1 ramp penalty its own, `2 * ramp`. A priced gas backup adds
+its price times the highest COP (at least 1), the gas that a kW of
+compressor load can save: the heat price then stays above the gas
+whatever its price, and so do the slack and the comfort floor priced
+from it.
 
 ## Usage
 
 ``` r
-tank_heat_price(L, G, cop, Pc, Pb, objective, lambda, price, scale)
+tank_heat_price(
+  L,
+  G,
+  cop,
+  Pc,
+  Pb,
+  objective,
+  lambda,
+  price,
+  scale,
+  ramp = 0,
+  gas = 0
+)
 ```
 
 ## Arguments
@@ -27,11 +43,12 @@ tank_heat_price(L, G, cop, Pc, Pb, objective, lambda, price, scale)
 
 - cop:
 
-  numeric vector, coefficient of performance
+  numeric vector, coefficient of performance, or a matrix with one
+  column per store
 
 - Pc:
 
-  numeric, compressor cap (kW)
+  numeric, compressor cap (kW), shared by the stores
 
 - Pb:
 
@@ -43,7 +60,7 @@ tank_heat_price(L, G, cop, Pc, Pb, objective, lambda, price, scale)
 
 - lambda:
 
-  numeric, ramping penalty weight
+  numeric, ramping penalty weight on the stores' summed compressor power
 
 - price:
 
@@ -52,6 +69,18 @@ tank_heat_price(L, G, cop, Pc, Pb, objective, lambda, price, scale)
 - scale:
 
   numeric, the weighted objective's price scale
+
+- ramp:
+
+  numeric, L1 ramp penalty on the stores' summed compressor power:
+  `ramp * sum(|P_t - P_{t-1}|)` over the window, in the objective's
+  price unit (EUR/kWh for `"cost"`), through one variable and two rows
+  per slot, so a `"cost"` window without `lambda` stays an LP
+
+- gas:
+
+  numeric, the gas backup's price per kW of heat and slot in the
+  objective, 0 where the gas is not priced
 
 ## Value
 

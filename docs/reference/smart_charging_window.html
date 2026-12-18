@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -61,7 +61,9 @@
 <span>  charging_power_min <span class="op">=</span> <span class="fl">0</span>,</span>
 <span>  energy_min <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  energy_max <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>  include_log <span class="op">=</span> <span class="cn">FALSE</span></span>
+<span>  include_log <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  allow_interruptions <span class="op">=</span> <span class="cn">FALSE</span>,</span>
+<span>  opt_data <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -108,6 +110,17 @@ then sessions' demand can reach a value of <code>110</code> without needing to s
 
 <dt id="arg-include-log">include_log<a class="anchor" aria-label="anchor" href="#arg-include-log"></a></dt>
 <dd><p>logical, whether to output the algorithm messages for every user profile and time-slot</p></dd>
+
+
+<dt id="arg-allow-interruptions">allow_interruptions<a class="anchor" aria-label="anchor" href="#arg-allow-interruptions"></a></dt>
+<dd><p>logical, whether <code>method = "curtail"</code> may stop
+sessions. See <code><a href="smart_charging.html">smart_charging()</a></code>.</p></dd>
+
+
+<dt id="arg-opt-data">opt_data<a class="anchor" aria-label="anchor" href="#arg-opt-data"></a></dt>
+<dd><p>tibble, the window's optimization data (after
+<code>check_optimization_data()</code>). Its <code>import_capacity</code> sets how far
+<code>allow_interruptions</code> stops sessions. <code>NULL</code> for none.</p></dd>
 
 </dl></div>
 

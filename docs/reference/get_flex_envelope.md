@@ -40,7 +40,8 @@ get_flex_envelope(
 
 - energy_min:
 
-  numeric, share of each session's energy owed at departure
+  numeric, share of each session's energy owed at departure: one for all
+  of them, or one per session (row of `sessions`)
 
 - soc_min:
 
@@ -59,13 +60,13 @@ list with the numeric vectors `LFmax`, `owed` and `reserve`, each of
   `load_capacity`. `Inf` when no session is given.
 
 - `owed`: the cumulative energy owed to the sessions that have departed
-  by the end of each slot, `energy_min * Energy` per session, in the
-  units of the setpoint (kW per slot, i.e. kWh divided by the slot
-  length in hours). A session is due in the slot containing its
-  departure, or its uncontrolled charging end when that is later (a
-  session that cannot charge its energy within its connection), so its
-  uncontrolled profile always meets the deadline and the original
-  profile stays feasible.
+  by the end of each slot, `energy_min * Energy` per session
+  (`energy_min` may be one share per session), in the units of the
+  setpoint (kW per slot, i.e. kWh divided by the slot length in hours).
+  A session is due in the slot containing its departure, or its
+  uncontrolled charging end when that is later (a session that cannot
+  charge its energy within its connection), so its uncontrolled profile
+  always meets the deadline and the original profile stays feasible.
 
 - `reserve` (only with `soc_min`, else zeros): the energy the connected
   V2G sessions can still discharge at each slot,

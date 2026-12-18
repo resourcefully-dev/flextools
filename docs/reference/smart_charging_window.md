@@ -14,7 +14,9 @@ smart_charging_window(
   charging_power_min = 0,
   energy_min = 1,
   energy_max = 1,
-  include_log = FALSE
+  include_log = FALSE,
+  allow_interruptions = FALSE,
+  opt_data = NULL
 )
 ```
 
@@ -63,3 +65,14 @@ smart_charging_window(
 
   logical, whether to output the algorithm messages for every user
   profile and time-slot
+
+- allow_interruptions:
+
+  logical, whether `method = "curtail"` may stop sessions. See
+  [`smart_charging()`](https://resourcefully-dev.github.io/flextools/reference/smart_charging.md).
+
+- opt_data:
+
+  tibble, the window's optimization data (after
+  `check_optimization_data()`). Its `import_capacity` sets how far
+  `allow_interruptions` stops sessions. `NULL` for none.

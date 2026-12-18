@@ -38,7 +38,11 @@ demand_combined_v2g_window(
   energy_ratio = c(1, 1),
   cumsum_min = NULL,
   LFmin = NULL,
-  discharge_eff = 1
+  discharge_eff = 1,
+  discharge_cost = 0,
+  cumsum_target = NULL,
+  headroom = NULL,
+  minimize_grid_congestion = "volume"
 )
 ```
 
@@ -130,11 +134,37 @@ demand_combined_v2g_window(
 
 - discharge_eff:
 
-  numeric, discharge efficiency (0, 1\] of the vehicles. Below 1, every
-  kWh discharged must be charged back as `1 / discharge_eff` kWh, as the
-  scheduler counts it, so a discharge pays only when the price spread
-  covers the losses (see `solve_optimization_window_v2g()`).
+  numeric, discharge efficiency (0, 1\] of the vehicles, one value or
+  one per slot (see
+  [`v2g_fleet_discharge_eff()`](https://resourcefully-dev.github.io/flextools/reference/v2g_fleet_discharge_eff.md)).
+  Below 1, every kWh discharged must be charged back as
+  `1 / discharge_eff` kWh, as the scheduler counts it, so a discharge
+  pays only when the price spread covers the losses (see
+  `solve_optimization_window_v2g()`).
+
+- discharge_cost:
+
+  numeric, cost per kWh discharged to the grid (default 0), on top of
+  the tie-break price.
+
+- cumsum_target, headroom:
+
+  numeric vectors or `NULL` (default): the departure deadlines with
+  every session's energy due, and the cumulative headroom of the
+  sessions. See `solve_optimization_window_v2g()`.
+
+- minimize_grid_congestion:
+
+  character, `"volume"` or `"peak"` (see
+  [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md))
 
 ## Value
 
 numeric vector, the optimized load
+
+## Details
+
+With a `discharge_cost` above 0, a fourth block of variables, the net
+discharge `D` (as in
+[`demand_cost_v2g_window()`](https://resourcefully-dev.github.io/flextools/reference/demand_cost_v2g_window.md)),
+carries `(1 - w) * discharge_cost`, the cost side's share.

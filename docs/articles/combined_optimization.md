@@ -112,7 +112,9 @@ two consequences with respect to the pure cost objective with
 
 The same minimal grid capacity relaxation described in the [net power
 article](https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#demand-optimization)
-applies to infeasible windows.
+applies to infeasible windows, and `minimize_grid_congestion = "peak"`
+keeps the capacities in them as described for the [cost
+objective](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization).
 
 ## Battery optimization
 
@@ -224,6 +226,14 @@ I_t - E_t - s^I_t \;\le\; IC_t, \qquad E_t - I_t - s^E_t \;\le\; EC_t \quad t \i
 
 These rows and variables are added only when a capacity can be missed or
 is negative; with no capacity limits the problem is unchanged.
+
+- The bounds on $`I_t`$ and $`E_t`$ above do not include the slack, so a
+  window whose static net flow is above a capacity in some slot has no
+  solution and leaves the battery idle.
+  `minimize_grid_congestion = "peak"` solves it: the least volume above
+  the capacities first, then the lowest highest step, both before the
+  weighted objective, as described for the
+  [demand](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization).
 
 **Unsupported parameters.** For $`0 \lt w \lt 1`$ the battery is
 modelled as **lossless and without degradation cost**: the `charge_eff`,

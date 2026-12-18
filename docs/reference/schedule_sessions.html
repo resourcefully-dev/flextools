@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -61,7 +61,8 @@
 <span>  energy_min <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  energy_max <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  include_log <span class="op">=</span> <span class="cn">FALSE</span>,</span>
-<span>  show_progress <span class="op">=</span> <span class="cn">TRUE</span></span>
+<span>  show_progress <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  allow_interruptions <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -118,6 +119,14 @@ it requires. Must be higher than 0 and at least <code>energy_min</code>.</p></dd
 <dt id="arg-show-progress">show_progress<a class="anchor" aria-label="anchor" href="#arg-show-progress"></a></dt>
 <dd><p>logical, whether to output the progress bar in the console</p></dd>
 
+
+<dt id="arg-allow-interruptions">allow_interruptions<a class="anchor" aria-label="anchor" href="#arg-allow-interruptions"></a></dt>
+<dd><p>logical, whether <code>method = "curtail"</code> may stop
+sessions (default <code>FALSE</code>). See <code><a href="smart_charging.html">smart_charging()</a></code>. Ignored by the other
+methods. Sessions stop down to the setpoint, or down to its <code>power_cap</code>
+column (the import capacity left for these sessions) where it has one and
+that is higher.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -125,6 +134,13 @@ it requires. Must be higher than 0 and at least <code>energy_min</code>.</p></dd
 constant-power segment), <code>demand</code> (the scheduled power per time slot,
 one column per <code>Profile</code> when the sessions carry one, else <code>Demand</code>,
 summed from the exact per-slot powers) and <code>log</code></p>
+    </div>
+    <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>The <code>sessions</code> can carry an <code>Efficiency</code> column, as in <code><a href="smart_charging.html">smart_charging()</a></code>:
+the setpoint is grid-side power, each session needs <code>Energy / Efficiency</code>
+from the grid, and the returned sessions are battery-side, with their
+<code>ChargingLosses</code> and <code>DischargeLosses</code> in kWh.</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

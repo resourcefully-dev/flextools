@@ -20,7 +20,8 @@ demand_cost_window(
   export_capacity,
   lambda = 0,
   energy_ratio = c(1, 1),
-  cumsum_min = NULL
+  cumsum_min = NULL,
+  minimize_grid_congestion = "volume"
 )
 ```
 
@@ -96,6 +97,13 @@ demand_cost_window(
   [`get_flex_envelope()`](https://resourcefully-dev.github.io/flextools/reference/get_flex_envelope.md)).
   Only applies to `direction = "forward"`, and is capped at `cumsum(LF)`
   so the original profile stays feasible.
+
+- minimize_grid_congestion:
+
+  character, `"volume"` or `"peak"`: how a window that cannot meet its
+  grid capacities is solved, for the objectives priced on the grid flows
+  (see
+  [`optimize_demand()`](https://resourcefully-dev.github.io/flextools/reference/optimize_demand.md)).
 
 ## Value
 

@@ -1,8 +1,8 @@
 # Unmet heat of a tank schedule
 
-The heat that would have been required in each slot to keep the tank at
-least at its comfort floor, for any compressor schedule: the static
-schedule's counterpart of `attr(result, "unmet_heat_kw")` of
+The heat demand of each slot that a tank does not serve at its comfort
+floor, for any compressor schedule: the static schedule's counterpart of
+`attr(result, "unmet_heat_kw")` of
 [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md),
 which uses this same function. Per slot of `dt` hours, with the level
 `S` following
@@ -49,9 +49,12 @@ get_tank_unmet_heat(
 
 - Tcap:
 
-  numeric, tank capacity (kWh thermal, \> 0), as in
+  numeric, tank capacity (kWh thermal, \>= 0), as in
   [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md):
-  the heat between the inlet water temperature and the top of the tank
+  the heat between the inlet water temperature and the top of the tank.
+  At 0 (and `init = 0`), the unmet heat is the heat demand the
+  compressor and the backup do not serve in the slot, up to the rounding
+  carried as above.
 
 - SOCmin:
 
@@ -67,10 +70,11 @@ get_tank_unmet_heat(
 
 - backup:
 
-  numeric, backup heater power (kW electric = kW thermal):
-  `attr(result, "backup_kw")` of
-  [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md),
-  or 0 without a backup heater
+  numeric, backup heat (kW thermal): `attr(result, "backup_kw")` of
+  [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md)
+  (a resistive heater, kW electric = kW thermal), or its
+  `attr(result, "gas_backup_kw")` with a gas backup, or 0 without a
+  backup
 
 ## Value
 
@@ -79,18 +83,28 @@ rounded to 2 decimals
 
 ## Details
 
-`unmet[t] * dt = max(0, min(Smin, S[t-1]) - min(Smin, S~[t]))`
+`unmet[t] * dt = min(heat_demand[t] * dt, max(0, min(Smin, S[t-1]) - min(Smin, S~[t])))`
 
-that is the heat the tank gives from below its comfort floor, to the
-demand or to its standing loss, plus the demand it cannot serve at all
-at the inlet temperature. It is positive while the level falls below the
-floor, and 0 while the level stays at or above it or rises back towards
-it. A gap within half a rounding step of the power
+that is the drop of the level below the comfort floor, up to the heat
+demand of the slot: the demand the tank gives from below its floor, plus
+the demand it cannot serve at all at the inlet temperature. It is 0 in a
+slot without heat demand, whatever the level does: a standing loss alone
+that drains the tank below its floor is not unmet heat. It is 0 too
+while the level stays at or above the floor or rises back towards it.
+Where demand and standing loss lower the level together, the drop counts
+as demand first.
+
+A gap within half a rounding step of the power
 (`0.005 * max(cop, 1) * dt` kWh) is carried over: the level climbing
-back cancels it, and it counts in the slot where the gaps carried add up
-beyond that step. So a standing loss of a few Wh per slot that drains
-the tank below its floor is unmet heat, while the level wiggling by a
-rounding step around the floor is not.
+back cancels it, and once the gaps carried add up beyond that step they
+count in the next slot with heat demand. So small gaps add up, while the
+level wiggling by a rounding step around the floor counts nothing, and a
+slot can exceed its own demand by no more than the gap carried into it.
+The sum never exceeds the sum of the heat demand.
+
+Up to version 1.30.0 the standing loss below the floor counted as unmet
+heat, also without heat demand. Without standing loss the result is the
+same. With it, the running total is never above the one of that version.
 
 ## Examples
 

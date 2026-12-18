@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -64,7 +64,9 @@
 <span>  <span class="va">import_capacity</span>,</span>
 <span>  <span class="va">export_capacity</span>,</span>
 <span>  <span class="va">P</span>,</span>
-<span>  <span class="va">q</span></span>
+<span>  <span class="va">q</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="st">"volume"</span>,</span>
+<span>  SOCref <span class="op">=</span> <span class="va">SOCini</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -118,6 +120,16 @@
 
 <dt id="arg-q">q<a class="anchor" aria-label="anchor" href="#arg-q"></a></dt>
 <dd><p>numeric vector, linear objective term</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, <code>"volume"</code> or <code>"peak"</code> (see
+<code><a href="add_battery_optimization.html">add_battery_optimization()</a></code>)</p></dd>
+
+
+<dt id="arg-socref">SOCref<a class="anchor" aria-label="anchor" href="#arg-socref"></a></dt>
+<dd><p>numeric, State-of-Charge (%) the window returns to with
+<code>"peak"</code>. With <code>"volume"</code> it ends at <code>SOCini</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">

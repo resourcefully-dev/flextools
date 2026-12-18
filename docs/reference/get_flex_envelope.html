@@ -9,7 +9,7 @@ the V2G setpoints plan within the same physical limits:"><meta property="og:imag
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -86,7 +86,8 @@ the V2G setpoints plan within the same physical limits:</p>
 
 
 <dt id="arg-energy-min">energy_min<a class="anchor" aria-label="anchor" href="#arg-energy-min"></a></dt>
-<dd><p>numeric, share of each session's energy owed at departure</p></dd>
+<dd><p>numeric, share of each session's energy owed at departure:
+one for all of them, or one per session (row of <code>sessions</code>)</p></dd>
 
 
 <dt id="arg-soc-min">soc_min<a class="anchor" aria-label="anchor" href="#arg-soc-min"></a></dt>
@@ -106,8 +107,9 @@ their nominal <code>Power</code> over their connection (the demand they would pr
 charging at nominal power for the whole connection), capped by
 <code>load_capacity</code>. <code>Inf</code> when no session is given.</p></li>
 <li><p><code>owed</code>: the cumulative energy owed to the sessions that have departed by
-the end of each slot, <code>energy_min * Energy</code> per session, in the units of
-the setpoint (kW per slot, i.e. kWh divided by the slot length in hours).
+the end of each slot, <code>energy_min * Energy</code> per session (<code>energy_min</code> may
+be one share per session), in the units of the setpoint (kW per slot,
+i.e. kWh divided by the slot length in hours).
 A session is due in the slot containing its departure, or its
 uncontrolled charging end when that is later (a session that cannot
 charge its energy within its connection), so its uncontrolled profile

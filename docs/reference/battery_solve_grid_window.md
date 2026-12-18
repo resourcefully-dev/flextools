@@ -18,7 +18,9 @@ battery_solve_grid_window(
   import_capacity,
   export_capacity,
   P,
-  q
+  q,
+  minimize_grid_congestion = "volume",
+  SOCref = SOCini
 )
 ```
 
@@ -71,6 +73,16 @@ battery_solve_grid_window(
 - q:
 
   numeric vector, linear objective term
+
+- minimize_grid_congestion:
+
+  character, `"volume"` or `"peak"` (see
+  [`add_battery_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_battery_optimization.md))
+
+- SOCref:
+
+  numeric, State-of-Charge (%) the window returns to with `"peak"`. With
+  `"volume"` it ends at `SOCini`.
 
 ## Value
 

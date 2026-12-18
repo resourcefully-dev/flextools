@@ -19,13 +19,18 @@ optimization windows and solvers as
 The tank plays the role of the battery: it stores heat, so the
 compressor can run when electricity is cheap or locally produced, and
 the tank delivers the heat later. On top of the compressor, the heat
-pump can have a **resistive backup heater**, and the comfort floor of
-the tank is **soft**: when neither the compressor nor the backup heater
-can keep the tank above it, the tank keeps giving heat below its comfort
-temperature, down to the temperature of the inlet water, and the
-optimization reports that heat as **unmet heat** instead of failing. In
-this article, we’ll cover the tank model, the backup heater and the soft
-comfort floor, followed by a worked example.
+pump can have a **resistive backup heater** (or, for a hybrid heat pump,
+a **gas backup**), and the comfort floor of the tank is **soft**: when
+neither the compressor nor the backup heater can keep the tank above it,
+the tank keeps giving heat below its comfort temperature, down to the
+temperature of the inlet water, and the optimization reports the heat
+demand served that way, or not at all, as **unmet heat** instead of
+failing. The gas of a hybrid heat pump can be priced with `gas_price`:
+under the cost objective, the solver then chooses between the gas boiler
+and the compressor on price, hour by hour, instead of keeping the boiler
+as a last resort. In this article, we’ll cover the tank model, the
+backup heater, the gas backup (priced or not) and the soft comfort
+floor, followed by worked examples.
 
 ## Tank model
 
@@ -36,6 +41,9 @@ slots of $`\Delta t`$ hours, are:
 - $`B_t`$ : Power of the backup heater (kW). It is resistive, so its
   electric power is also its heat ($`COP = 1`$). Only a variable when
   the heat pump has a backup heater (`Pb > 0`)
+- $`H_t`$ : Heat of the gas backup (kW thermal), such as the boiler of a
+  hybrid heat pump. Only a variable when the heat pump has one
+  (`Pg > 0`); see [Gas backup](#gas-backup)
 - $`S_t`$ : Level of the tank at the end of slot $`t`$ (kWh thermal):
   the heat it holds above the **inlet temperature**, the temperature of
   the cold water that refills it. At $`S_t = 0`$ the tank is at the
@@ -54,6 +62,9 @@ And the parameters:
 - $`P_c`$ : Maximum electric power of the compressor, `Pc`
 - $`P_b`$ : Rating of the backup heater, `Pb` (`NULL` or `0` without
   one)
+- $`P_g`$ : Rating of the gas backup (kW thermal), `Pg` (`NULL` or `0`
+  without one). A tank has one backup at most: `Pb` and `Pg` cannot both
+  be above 0
 - $`SOC_{min}`$ : Comfort floor of the tank (%), the lowest level that
   still delivers heat at the comfort temperature
 - $`SOC_{max}`$ : Top of the tank (%)
@@ -63,7 +74,7 @@ And the parameters:
 The level of the tank follows the heat balance:
 
 ``` math
-S_t = S_{t-1} \left(1 - \frac{l}{100}\right)^{\Delta t} + \left(COP_t \cdot P_t + B_t - Q_t\right) \Delta t \quad t \in T
+S_t = S_{t-1} \left(1 - \frac{l}{100}\right)^{\Delta t} + \left(COP_t \cdot P_t + B_t + H_t - Q_t\right) \Delta t \quad t \in T
 ```
 
 with the following constraints:
@@ -91,12 +102,25 @@ T_{cap} \frac{SOC_{min}}{100} \le S_t \le T_{cap} \frac{SOC_{max}}{100} \quad t 
 0 \le B_t \le P_b \quad t \in T
 ```
 
-- Every window ends at least as full as it started, so that a window
-  does not empty the tank at the expense of the next one:
+- So does the gas backup:
 
 ``` math
-S_T \ge S_0
+0 \le H_t \le P_g \quad t \in T
 ```
+
+- Every window ends at least as full as the reference level
+  $`S_{ref} = T_{cap} \cdot SOC_{ini} / 100`$ (or as full as the top of
+  the tank allows), so that a window does not empty the tank at the
+  expense of the next one, and one that started lower fills it back:
+
+``` math
+S_T \ge S_{ref}
+```
+
+Where a window cannot meet a grid capacity, it may end below $`S_{ref}`$
+at a price above the heat of the compressor and below the capacity’s:
+the grid capacity outranks the return to the reference level, which
+outranks the energy price.
 
 - The heat pump’s electric load $`P_t + B_t`$ is part of the net power
   of the site, $`L_t + P_t + B_t - G_t`$, which must stay within the
@@ -143,7 +167,7 @@ windows** that the run cuts at both ends:
 - When the first time slot of the run is not a window start (e.g. a run
   from 00:00 with `window_start_hour = 6`), the slots up to the first
   window start form a **leading window**. It starts from `SOCini`, and
-  it must also end at least as full as it started.
+  it must also end at least as full as the reference level.
 - The slots after the last full window form a **trailing window**.
 
 Both are optimized like any other window. Only the first
@@ -162,10 +186,12 @@ heat as in the optimized slots.
 
 The objective is the one of the battery, with the heat pump’s electric
 load $`P_t + B_t`$ in place of the battery’s power, plus a linear term
-on the backup heater. For the net power objective:
+on the heat of each backup. The gas backup’s heat $`H_t`$ is not
+electric load (see [Gas backup](#gas-backup)): it is only in its linear
+term, never in the net power. For the net power objective:
 
 ``` math
-\min_{P_t,\, B_t} \; \sum_{t=1}^{T} \left(L_t + P_t + B_t - G_t\right)^2 + \lambda \sum_{t=1}^{T-1}\left(P_{t+1} - P_t\right)^{2} + \sum_{t=1}^{T} 2h \cdot B_t
+\min_{P_t,\, B_t,\, H_t} \; \sum_{t=1}^{T} \left(L_t + P_t + B_t - G_t\right)^2 + \lambda \sum_{t=1}^{T-1}\left(P_{t+1} - P_t\right)^{2} + \sum_{t=1}^{T} 2h \cdot \left(B_t + H_t\right)
 ```
 
 and for the energy cost objective, with the imported power $`I_t`$ and
@@ -174,14 +200,71 @@ article](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.ht
 and $`I_t - E_t = L_t + P_t + B_t - G_t`$:
 
 ``` math
-\min_{P_t,\, B_t,\, I_t,\, E_t} \; \sum_{t=1}^{T} \Big( I_t \cdot PI_t - E_t \cdot PE_t \Big) + \lambda \sum_{t=1}^{T-1}\left(P_{t+1} - P_t\right)^{2} + \sum_{t=1}^{T} 2h \cdot B_t
+\min_{P_t,\, B_t,\, H_t,\, I_t,\, E_t} \; \sum_{t=1}^{T} \Big( I_t \cdot PI_t - E_t \cdot PE_t \Big) + \lambda \sum_{t=1}^{T-1}\left(P_{t+1} - P_t\right)^{2} + \sum_{t=1}^{T} 2h \cdot B_t + \sum_{t=1}^{T} c^H \cdot H_t,
+\qquad
+c^H = \begin{cases} 2h & \text{unpriced gas} \\ \pi^H & \text{priced gas} \end{cases}
 ```
+
+with $`\pi^H`$ = `gas_price`, the price of a kWh of the gas backup’s
+heat (see [Priced gas](#priced-gas)). A tank has one backup at most, so
+$`B_t`$ or $`H_t`$ (or neither) is in the problem, never both.
 
 The weighted objective combines both as described in the [combined
 optimization
 article](https://resourcefully-dev.github.io/flextools/articles/combined_optimization.html),
-with the same linear term. When the comfort floor or the grid capacities
-cannot be held, the window gets the further terms described below.
+with the same linear terms, except a priced gas backup’s: its gas joins
+the cost part like the import price, at $`c^H = (1 - w)\,\pi^H`$ for a
+weight `w` below 1. Under `"grid"` the gas cannot be priced (`gas_price`
+stops with an error), so the gas backup always pays $`2h`$ there. When
+the comfort floor or the grid capacities cannot be held, the window gets
+the further terms described below.
+
+### Smoothing the compressor
+
+With hourly prices and 15-minute slots, every slot of an hour costs the
+same. The cost objective with `lambda = 0` is an LP, and the heat an
+hour needs can then be split in many ways at the same cost: four slots
+at a quarter of the power, or one at full power and three off. HiGHS
+returns a vertex of the problem, which is one of the uneven splits, so
+the compressor runs at full power for part of the hour and is off for
+the rest, and from one hour to the next it may alternate between the
+two.
+
+`ramp` adds an L1 penalty on the changes of the compressor’s power (with
+several stores, of $`\sum_s P_{s,t}`$):
+
+``` math
+\ldots + \rho_r \sum_{t=2}^{T} \lvert P_t - P_{t-1} \rvert
+\quad\text{as}\quad
+\ldots + \rho_r \sum_{t=2}^{T} d_t, \qquad d_t \ge P_t - P_{t-1}, \quad d_t \ge P_{t-1} - P_t
+```
+
+with $`\rho_r`$ = `ramp` in EUR/kWh, on the same footing as the prices:
+a change of 1 kW between two slots costs as much as importing 1 kW for
+one slot at `ramp` EUR/kWh. Among schedules of the same cost, it picks
+the one that changes power the least, which within an hour of one price
+is one power for the whole hour. It stays linear, so the problem stays
+an LP on HiGHS, with one variable and two rows more per slot.
+
+How large: on a year of a 3 kW heat pump with a 10 kWh tank, losing 1 %
+per hour, at 15 minutes under hourly prices, `ramp = 0.002` took the
+hours whose four slots are not at one power from 33 % to 11 %, removed
+every reversal between full power and off, and raised the electricity
+cost by 0.06 % and the heat made by 0.05 %, for 1.3 times the LP’s solve
+time. `0.001` is too weak with a tank that loses more (2 % per hour),
+and higher values start to give up real price differences for
+smoothness. The same percentages held for 6 and 12 kW heat pumps with
+their tanks scaled along.
+
+`lambda` smooths too, quadratically, but it turns the problem into a QP
+for OSQP: in the same comparison it took 3.8 times the LP’s solve time,
+and OSQP’s accuracy, after rounding, left a few Wh of heat unmet in some
+windows that have a schedule. The L1 penalty has a tie of its own:
+within an hour between two different levels, every monotone path has the
+same total change, so a single full step may still fall mid-hour. That
+is one step, never an alternation. `ramp` is read for
+`opt_objective = "cost"` only, where it is a price; with `lambda > 0`
+both apply, on OSQP. The default, 0, is the LP without it.
 
 ### Compressor first, backup heater second, comfort last
 
@@ -198,7 +281,11 @@ compressor is worth more than $`h`$:
 | weight `w` | `w` times the grid value (scaled as the net power term) plus `1 - w` times the cost value |
 
 and with `lambda > 0` the largest derivative of the ramping penalty,
-$`4 \lambda P_c`$, is added to it. Then:
+$`4 \lambda P_c`$, is added to it, and with `ramp > 0` that of the L1
+penalty, $`2 \rho_r`$. With a priced gas backup (`gas_price`, see [Gas
+backup](#gas-backup)), its price in the objective times the highest COP
+of the window (at least 1) is added too: the gas that one kW of
+compressor load can save. Then:
 
 - **The backup heater** pays $`2h`$ per kW of heat on top of its
   electricity, which the objective already sees like the compressor’s.
@@ -207,6 +294,9 @@ $`4 \lambda P_c`$, is added to it. Then:
   because the compressor is at $`P_c`$, or because its COP is 0. It
   never runs to absorb a PV surplus or a cheap hour that the compressor
   could absorb.
+- **The gas backup** pays the same $`2h`$ per kW of heat, at the same
+  rank, unless its gas is priced with `gas_price` (see [Gas
+  backup](#gas-backup)).
 - **Missing a grid capacity** costs $`10h`$ per kW (see [Soft grid
   capacities](#soft-grid-capacities)).
 - **Going below the comfort floor** costs $`20h / \Delta t`$ per kWh
@@ -214,6 +304,126 @@ $`4 \lambda P_c`$, is added to it. Then:
   backup heater or a missed grid capacity can deliver. So the tank only
   cools below its floor when they cannot hold it, and is brought back
   above it as soon as they can.
+
+### Gas backup
+
+The gas backup, `Pg`, adds heat to the tank like the backup heater, but
+its heat is not electricity: gas does not flow through the grid
+connection. $`H_t`$ is therefore only in the heat balance of the tank.
+It is not part of the net power $`L_t + P_t + B_t - G_t`$ that every
+objective is evaluated on, nor of the grid capacities and their slack,
+and the heat price $`h`$ does not count it. The heat pump’s electric
+load stays $`P_t + B_t`$ (with $`B_t = 0`$, since a tank has one backup
+at most).
+
+It pays $`2h`$ per kW of heat, the backup heater’s price without its
+electricity. So it ranks like the backup heater: it only runs for the
+heat the compressor cannot deliver (at $`P_c`$, at a COP of 0, or held
+back by an import capacity), before a grid capacity is missed and before
+the tank cools below its floor, and never to absorb a PV surplus or a
+cheap hour. The gas itself is not priced: its cost is not weighed
+against electricity, and is left to the report of the results. An import
+capacity that holds back the compressor and the backup heater does not
+hold back the gas backup.
+
+#### Priced gas
+
+`gas_price` prices the gas backup’s heat instead, as $`\pi^H`$ in EUR
+per kWh of heat: the price of the gas the boiler burns for it, its
+efficiency and taxes included, on the same footing as `price_imported`.
+Under `"cost"` the gas backup’s term becomes
+
+``` math
+\ldots + \pi^H \sum_{t=1}^{T} H_t
+```
+
+so the solver weighs each kWh of gas heat against the compressor’s at
+$`PI_t / COP_t`$, slot by slot and across the storage of the tank: the
+boiler runs in the hours where its heat is the cheaper, also where the
+compressor has room, and the tank is heated ahead on cheap electricity
+where that costs less than gas later. Under a weight `w` below 1, the
+gas joins the cost part of the objective as the import price does, at
+$`(1 - w)\,\pi^H`$; the grid part still does not see it.
+
+The heat price $`h`$ adds $`\pi^H`$ (times $`1 - w`$ under a weight)
+times the highest COP of the window, so that missing a grid capacity,
+which can only buy compressor heat, and going below the comfort floor
+stay dearer than the gas whatever its price: a priced gas backup still
+runs, as far as it can, before either. `gas_price` needs `Pg > 0`. Under
+`"grid"` it stops with an error, as `ramp` does, and a weight of 1 runs
+without it; `NULL`, the default, is the unpriced gas backup above.
+
+### House behind the tank
+
+A space-heating tank can carry the building it heats as a second store,
+`Hcap` and `Hloss` (both or neither): a “virtual RC battery”. Heat the
+interior above its setpoint and it gets warmer, and that heat slowly
+leaks away. Two decision variables join the problem:
+
+- $`F_t \ge 0`$ : Heat the tank passes to the house (kW thermal). It has
+  no cap of its own
+- $`R_t`$ : Level of the house at the end of slot $`t`$ (kWh thermal),
+  the heat its interior holds above its setpoint: 0 at the setpoint,
+  $`H_{cap}`$ at the top of its comfort band
+
+and the heat demand $`Q_t`$ becomes the house’s. With $`l_h`$ the loss
+of the house (% per hour), `Hloss`:
+
+``` math
+S_t = S_{t-1} \left(1 - \frac{l}{100}\right)^{\Delta t} + \left(COP_t \cdot P_t + B_t + H_t - F_t\right) \Delta t, \qquad
+R_t = R_{t-1} \left(1 - \frac{l_h}{100}\right)^{\Delta t} + \left(F_t - Q_t\right) \Delta t
+```
+
+``` math
+0 \le R_t \le H_{cap}, \qquad S_T + R_T \ge S_0 + R_0
+```
+
+The floor of the house at its setpoint is hard: the demand is always
+served from the house, or through it from the tank, and the heat the
+tank cannot give is unmet heat as without a house. The end condition is
+on the heat in both stores, soft as the tank’s. Everything else (the
+band of the tank, its soft floor, the backups and their order) is
+unchanged. The house starts the run at its setpoint, and its level
+carries from one window to the next like the tank’s.
+
+Nothing orders the two stores: the losses do. The schedule holds heat in
+the tank wherever the tank loses less, and heats the house ahead of the
+demand when that costs less than the heat it will lose by then, for
+example before a price peak. For a building with interior heat capacity
+$`C`$ (J/K), heat loss coefficient $`K`$ (W/K) and a comfort band
+$`\Delta T`$ (K), $`H_{cap} = C \Delta T / 3.6 \cdot 10^{6}`$ and, with
+the time constant $`\tau = C / K / 3600`$ hours,
+$`l_h = 100 \left(1 - e^{-1/\tau}\right)`$.
+
+### Cooling
+
+Nothing in the model is particular to heat: each store holds energy
+above a reference, and each loses a share of it per hour. A chiller with
+a chilled-water buffer, cooling a house, is the same problem read as
+cold:
+
+| Heating | Cooling |
+|----|----|
+| `heat_demand` $`Q_t`$: heat the house needs | Heat the house gains (sun, people, outdoor air), which the chiller has to remove |
+| `cop` | EER of the chiller |
+| $`S_t`$: heat in the tank above the inlet temperature | Cold in the buffer below its return temperature |
+| $`R_t`$: heat in the house above its setpoint | Cold in the house below its setpoint: how far it is pre-cooled |
+| $`R_t \ge 0`$ | The house is never warmer than its setpoint |
+| `Hcap` | How far below the setpoint the house may be pre-cooled, as above with $`\Delta T`$ below it |
+| `unmet_heat_kw` | Cooling that could not be delivered |
+
+So the house is pre-cooled ahead of a price peak, for example on PV
+power at midday ahead of the evening peak. A chiller without a buffer
+runs with a very small tank (`Tcap = 0.05`, say). Some parts of the
+model have no counterpart:
+
+- Neither backup (`Pb`, `Pg`) has a cooling counterpart: leave both out.
+- Only the sensible part of the cooling demand can be stored in the
+  building. Dehumidification (the latent part) has to be served when it
+  comes, so it is best left out of $`Q_t`$ and added to the static load.
+- The house’s loss is a fixed share per hour. With the sun and the
+  outdoor air behind most of the drift back to the setpoint, it is
+  rougher for cooling than for heating.
 
 ### Soft comfort floor
 
@@ -236,39 +446,60 @@ floor, it is solved again with:
   refilled by the end of the window at any cost.
 
 **Every window has a solution** then. The **unmet heat** $`U_t`$ is the
-**heat that would have been required to keep the tank at least at its
-comfort floor**: the extra heat that, added in slot $`t`$, would have
-stopped the temperature from falling below the comfort temperature (or
-further below it). It is a missing energy, not a measure of discomfort:
-it is positive while the temperature is falling below the floor, and 0
-again as soon as it stops falling, even if the tank is still below the
-floor while it warms back up. Its total is the extra heat a larger heat
-pump or backup heater would have had to deliver. With
-$`\tilde S_t = S_{t-1} (1 - l/100)^{\Delta t} + (COP_t P_t + B_t - Q_t) \Delta t`$
+**heat demand that is not served at the comfort floor**: the demand the
+tank gives from below the comfort temperature, and the demand it cannot
+serve at all once it is at the inlet temperature. It is a missing
+energy, not a measure of discomfort: it is positive while the demand
+takes the temperature down below the floor, and 0 again as soon as the
+temperature stops falling, even if the tank is still below the floor
+while it warms back up. With
+$`\tilde S_t = S_{t-1} (1 - l/100)^{\Delta t} + (COP_t P_t + B_t + H_t - Q_t) \Delta t`$
 the level the balance asks for (and $`S_t = \max(\tilde S_t, 0)`$ the
 level the tank reaches):
 
 ``` math
-U_t \, \Delta t = \max\left(0,\; \min\left(T_{cap} \frac{SOC_{min}}{100},\; S_{t-1} (1 - l/100)^{\Delta t}\right) - \tilde S_t\right)
+U_t \, \Delta t = \min\left(Q_t \, \Delta t,\; \max\left(0,\; \min\left(T_{cap} \frac{SOC_{min}}{100},\; S_{t-1}\right) - \min\left(T_{cap} \frac{SOC_{min}}{100},\; \tilde S_t\right)\right)\right)
 ```
 
-The first term covers the heat the tank gives from below its floor, and
-the part of $`\tilde S_t`$ below 0 the demand it cannot serve at all
-once it is at the inlet temperature. Standing losses below the floor are
-not counted.
+The second term is the drop of the level below the floor, where the part
+of $`\tilde S_t`$ below 0 is the demand the tank cannot serve at all.
+The first caps it at the heat demand of the slot, so **a slot without
+heat demand has no unmet heat**: the heat that the standing loss takes
+from below the floor is not a demand left unserved. Gaps smaller than a
+rounding step of the power are carried to the next slots, and count in a
+slot with heat demand once they add up beyond it.
+
+This is the unmet heat that is reported. The message printed for a
+window solved with the soft floor gives the solver’s own amount, which
+only counts the demand not served at the inlet temperature, so it can be
+lower.
 
 So in terms of temperature: the backup heater runs when, with the
 compressor at full power, the temperature of the tank would drop below
 the comfort floor; and **heat is unmet when, even with the backup
-heater, the temperature drops below the comfort floor**, by as much heat
-as it would have taken to keep it there. The temperature keeps falling
-with the demand, to the inlet temperature at most. The unmet heat is a
-report: it is not part of the heat balance of the tank.
+heater, the demand takes the temperature below the comfort floor**, by
+as much of the demand as was served from below it or not at all. The
+temperature keeps falling with the demand, to the inlet temperature at
+most. The unmet heat is a report: it is not part of the heat balance of
+the tank.
 
 The soft floor only enters the problem of a window when the window has
 no solution that holds the floor. So, without a backup heater and with a
 band that the compressor can hold, the problem is exactly the one
 without it.
+
+### Windows without heat demand
+
+A tank is never charged when it has no heat to deliver. Where the heat
+demand is 0 in every slot of a window (a space-heating tank in summer),
+the tank is idle: it is left out of the problem, with no compressor and
+no backup power, and its level only follows its standing loss, also
+below its comfort floor. That loss is not unmet heat, since there is no
+demand to serve. A PV surplus, a negative price or an export capacity
+does not charge it. With several stores behind one compressor, the
+others are still optimized, over the stores that are left; a window with
+no store left is not solved. A tank with a house behind it is idle only
+where the house may not hold heat for later demand either.
 
 ### Soft grid capacities
 
@@ -304,6 +535,16 @@ pump switched off, with the tank cooling, always fits these bounds, so
 message says so, and the net power $`L_t + P_t + B_t - G_t`$ shows
 where.
 
+Each kW and slot of slack costs the same, so where the heat pump cannot
+avoid grid congestion over several slots, it is indifferent to how high
+the congestion is in any one of them. With
+`minimize_grid_congestion = "peak"`, as for the [battery’s cost
+objective](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#unavoidable-grid-congestion-volume-or-peak),
+the window’s highest congestion step on each side is priced too, at
+$`h`$ per kW ($`0.1 \cdot 10h`$), so the same kWh of congestion are
+spread evenly over the congested slots. It applies on every objective,
+only in the windows solved with slack.
+
 ## Results
 
 [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md)
@@ -314,20 +555,30 @@ the solution, one value per row as well:
 | Attribute | Content |
 |----|----|
 | `backup_kw` | Power of the backup heater $`B_t`$ (kW electric, which is also kW thermal). 0 without a backup heater |
-| `unmet_heat_kw` | Unmet heat $`U_t`$ (kW thermal): the heat that would have been required in each slot to keep the tank at least at its comfort floor. Positive while the temperature falls below the floor, 0 while it warms back up |
+| `gas_backup_kw` | Only with `Pg > 0`: heat of the gas backup $`H_t`$ (kW thermal, not electricity) |
+| `unmet_heat_kw` | Unmet heat $`U_t`$ (kW thermal): the heat demand of each slot that is served from below the comfort floor, or not at all. At most the heat demand, 0 where there is none or while the tank warms back up |
+| `house_heat_kw` | Only with a house: heat the tank passes to the house $`F_t`$ (kW thermal), the tank’s demand |
+| `house_level_kwh` | Only with a house: level of the house $`R`$ at the start of each slot (kWh thermal above its setpoint) |
 
 The electric load of the heat pump is the returned power plus
 `attr(P, "backup_kw")`. The level of the tank is not returned, but
 [`get_tank_level()`](https://resourcefully-dev.github.io/flextools/reference/get_tank_level.md)
-computes it from the power and the backup heater, stopping at the inlet
+computes it from the power and the backup heater (or the gas backup,
+`attr(P, "gas_backup_kw")`, as its `backup`), stopping at the inlet
 temperature.
 [`get_tank_unmet_heat()`](https://resourcefully-dev.github.io/flextools/reference/get_tank_unmet_heat.md)
 computes the unmet heat of any schedule, with the same definition: for
 example, of the static schedule `flexible`, to compare it with the
-optimized one.
+optimized one. With a house, both take `attr(P, "house_heat_kw")` as the
+tank’s `heat_demand`, and the house’s level follows from it exactly, so
+its losses are $`\left(1 - (1 - l_h/100)^{\Delta t}\right)`$ times the
+sum of `attr(P, "house_level_kwh")` before rounding.
 
-A window the solver fails on (a numerical failure, since every window
-has a solution) runs the static schedule, with a message. With
+OSQP sees the level as a fraction of the top of the band, so a small
+tank is solved as easily as a large one, and a window it still stops on
+at its iteration limit is solved once more with a fixed step size. A
+window the solver fails on even then (a numerical failure, since every
+window has a solution) runs the static schedule, with a message. With
 `on_failure = "error"`, it stops with an error naming the window and the
 solver status instead.
 
@@ -420,23 +671,26 @@ water. On the cold morning the compressor delivers at most
 $`2.7 \cdot 2 = 5.4`$ kW of heat: not enough for the peak.
 
 To show the results, a small helper gathers the compressor power, the
-backup heater, the unmet heat and the temperature of the tank (from the
-level that
+backup heater, the gas backup, the unmet heat and the temperature of the
+tank (from the level that
 [`get_tank_level()`](https://resourcefully-dev.github.io/flextools/reference/get_tank_level.md)
-computes) for each scenario:
+computes, with the heat of either backup as its `backup`) for each
+scenario:
 
 ``` r
 
 tank_results <- function(opt_data, P) {
+  gas <- attr(P, "gas_backup_kw") # only with a gas backup
   opt_data %>%
     mutate(
       P = P,
       B = attr(P, "backup_kw"),
+      H = if (is.null(gas)) 0 else gas,
       U = attr(P, "unmet_heat_kw"),
       level = get_tank_level(
         P, heat_demand, cop,
         init = Tcap, time_resolution = 15,
-        backup = B
+        backup = B + H
       ),
       temperature = T_in + level / kwh_per_degree
     )
@@ -449,6 +703,7 @@ daily_totals <- function(results) {
       demand_kWh = sum(heat_demand) / 4,
       compressor_kWh = sum(P) / 4,
       backup_kWh = sum(B) / 4,
+      gas_kWh = sum(H) / 4,
       unmet_kWh = sum(U) / 4,
       min_temp_C = min(temperature)
     )
@@ -470,7 +725,9 @@ P <- add_tank_optimization(
 )
 ```
 
-    ## ⚠️ Optimization warning: the tank goes below its comfort floor in some slots. That heat is unmet (attribute `unmet_heat_kw`).
+    ## Tank window starting 2023-01-10 00:00:00 CET solved with the soft floor and soft grid capacities: unmet heat 4.10 kWh, at most 4.10 kWh (the least any schedule leaves).
+
+    ## ⚠️ Optimization warning: the heat demand takes the tank below its comfort floor in some slots, or is not served at all. That heat is unmet (attribute `unmet_heat_kw`).
 
 ``` r
 
@@ -478,12 +735,12 @@ results <- tank_results(opt_data, P)
 daily_totals(results)
 ```
 
-    ## # A tibble: 3 × 6
-    ##   date       demand_kWh compressor_kWh backup_kWh unmet_kWh min_temp_C
-    ##   <date>          <dbl>          <dbl>      <dbl>     <dbl>      <dbl>
-    ## 1 2023-01-09       61.3           19.2          0      0          30.0
-    ## 2 2023-01-10       91.4           32.3          0      7.59       20  
-    ## 3 2023-01-11       61.3           19.2          0      0          30.0
+    ## # A tibble: 3 × 7
+    ##   date       demand_kWh compressor_kWh backup_kWh gas_kWh unmet_kWh min_temp_C
+    ##   <date>          <dbl>          <dbl>      <dbl>   <dbl>     <dbl>      <dbl>
+    ## 1 2023-01-09       61.3           16.4          0       0      0          30.0
+    ## 2 2023-01-10       91.4           32.3          0       0      7.58       20  
+    ## 3 2023-01-11       61.3           19.2          0       0      0          30.0
 
 On the first and the last day, the compressor heats the tank up to 55 °C
 during the cheapest hours before each peak, and the tank covers the
@@ -491,12 +748,12 @@ peaks without dropping below 30 °C. On the cold morning the tank starts
 full, and the compressor runs at full power through the peak, but the
 temperature falls below the comfort floor at around 08:00 and down to
 the inlet temperature (20 °C) at around 09:00, where the tank gives no
-more heat. The **unmet heat** is the heat that would have been needed to
-keep the tank at 30 °C: the heat the tank gives below 30 °C, and the
-demand it cannot serve at all at 20 °C. It follows how fast the
-temperature falls below the floor, not how far below it is: it ends when
-the temperature stops falling, at the end of the peak, while the
-compressor is still bringing the tank back above its floor.
+more heat. The **unmet heat** is the heat demand not served at 30 °C:
+the demand the tank serves from below 30 °C, and the demand it cannot
+serve at all at 20 °C. It follows how fast the temperature falls below
+the floor, not how far below it is: it ends when the temperature stops
+falling, at the end of the peak, while the compressor is still bringing
+the tank back above its floor.
 
 ### With a backup heater
 
@@ -514,7 +771,9 @@ P_backup <- add_tank_optimization(
 )
 ```
 
-    ## ⚠️ Optimization warning: the tank goes below its comfort floor in some slots. That heat is unmet (attribute `unmet_heat_kw`).
+    ## Tank window starting 2023-01-10 00:00:00 CET solved with the soft floor and soft grid capacities: unmet heat 0.00 kWh, at most 0.00 kWh (the least any schedule leaves).
+
+    ## ⚠️ Optimization warning: the heat demand takes the tank below its comfort floor in some slots, or is not served at all. That heat is unmet (attribute `unmet_heat_kw`).
 
 ``` r
 
@@ -522,12 +781,12 @@ results_backup <- tank_results(opt_data, P_backup)
 daily_totals(results_backup)
 ```
 
-    ## # A tibble: 3 × 6
-    ##   date       demand_kWh compressor_kWh backup_kWh unmet_kWh min_temp_C
-    ##   <date>          <dbl>          <dbl>      <dbl>     <dbl>      <dbl>
-    ## 1 2023-01-09       61.3           19.2       0         0          30.0
-    ## 2 2023-01-10       91.4           31.4       6.76      1.94       24.4
-    ## 3 2023-01-11       61.3           19.2       0         0          30.0
+    ## # A tibble: 3 × 7
+    ##   date       demand_kWh compressor_kWh backup_kWh gas_kWh unmet_kWh min_temp_C
+    ##   <date>          <dbl>          <dbl>      <dbl>   <dbl>     <dbl>      <dbl>
+    ## 1 2023-01-09       61.3           16.4      0.005       0      0          30.0
+    ## 2 2023-01-10       91.4           31.4      6.76        0      1.94       24.4
+    ## 3 2023-01-11       61.3           19.2      0.015       0      0          30.0
 
 The compressor runs as before, and the **backup heater switches on**
 when the compressor at full power can no longer keep the tank above the
@@ -536,12 +795,123 @@ starts the backup heater as soon as the peak starts, rather than when
 the tank reaches 30 °C, because the heat it adds early is kept in the
 tank for later. The tank now reaches its comfort floor later, at around
 08:45, and **only then is heat unmet**: the tank cools to about 24 °C,
-and the unmet heat is the heat that, on top of the compressor and the
-backup heater, would have kept it at 30 °C. It stops when the
-temperature reaches its lowest point. Right after the peak, the backup
-heater keeps running with the compressor until the tank is back above
-its floor. On the first and the last day the compressor suffices, and
-the backup heater stays off even though it could run in cheaper hours.
+and the unmet heat is the part of the demand that, on top of the
+compressor and the backup heater, it serves from below 30 °C. It stops
+when the temperature reaches its lowest point. Right after the peak, the
+backup heater keeps running with the compressor until the tank is back
+above its floor. On the first and the last day the compressor suffices,
+and the backup heater stays off even though it could run in cheaper
+hours.
 
 With a larger backup heater (e.g. `Pb = 3`), the tank stays above its
 floor and the unmet heat disappears altogether.
+
+### A hybrid heat pump with priced gas
+
+A hybrid heat pump has a gas boiler next to its compressor instead of a
+backup heater: here a **10 kW boiler** (`Pg = 10`). Without `gas_price`,
+the boiler is a last resort, like the backup heater (see [Gas
+backup](#gas-backup)). With `gas_price`, the cost objective weighs the
+boiler’s heat against the compressor’s (see [Priced gas](#priced-gas)).
+The import prices of the data set are wholesale prices, so we price the
+boiler’s heat on the same footing, at **0.05 €/kWh** of heat (the gas it
+burns for it, at its efficiency). A kWh of compressor heat costs
+$`PI_t / COP_t`$, so the boiler’s heat is the cheaper wherever the
+import price is above $`0.05 \cdot COP_t`$: 0.16 €/kWh at a COP of 3.2,
+and 0.135 €/kWh on the cold day, at a COP of 2.7.
+
+``` r
+
+gas_price <- 0.05 # €/kWh of heat
+
+P_hybrid <- add_tank_optimization(
+  opt_data,
+  opt_objective = "cost",
+  Tcap = Tcap,
+  Pc = 2,
+  SOCmin = SOCmin,
+  Pg = 10,
+  gas_price = gas_price
+)
+results_hybrid <- tank_results(opt_data, P_hybrid)
+daily_totals(results_hybrid)
+```
+
+    ## # A tibble: 3 × 7
+    ##   date       demand_kWh compressor_kWh backup_kWh gas_kWh unmet_kWh min_temp_C
+    ##   <date>          <dbl>          <dbl>      <dbl>   <dbl>     <dbl>      <dbl>
+    ## 1 2023-01-09       61.3           13.4          0  9.81           0       30.0
+    ## 2 2023-01-10       91.4           14.1          0 53.4            0       30.0
+    ## 3 2023-01-11       61.3           19.2          0  0.0075         0       30.0
+
+The price decides where the heat comes from. In the plot below, the
+compressor’s and the boiler’s heat are stacked against the heat demand,
+and the import price against the price above which the boiler is the
+cheaper ($`0.05 \cdot COP_t`$):
+
+On the cold day, at a COP of 2.7, the import price stays above the
+break-even from 06:00 to 18:00, and **the boiler takes over** through
+those hours, the morning peak included: the compressor heats the tank at
+night, below 0.11 €/kWh, stops at 05:00, and only runs again from 18:00,
+when the price drops below 0.135 €/kWh. Together they cover the 12 kW
+peak, so no heat is unmet. On the first day, at a COP of 3.2, the
+compressor heats the tank during the cheap night, the tank covers most
+of the morning, and the boiler only tops it up at 08:00 and through the
+evening peak at 18:00 and 19:00, where the price is above 0.16 €/kWh. On
+the last day the price only touches the break-even, and the compressor,
+which fills the tank at night at prices close to 0, does it all.
+
+To see what pricing the gas changes, we run the same hybrid heat pump
+without `gas_price`, and compare the cost of each day: the electricity
+imported (minus the exported) and the gas.
+
+``` r
+
+P_unpriced <- add_tank_optimization(
+  opt_data,
+  opt_objective = "cost",
+  Tcap = Tcap,
+  Pc = 2,
+  SOCmin = SOCmin,
+  Pg = 10
+)
+
+daily_cost <- function(results) {
+  results %>%
+    mutate(net = static + P + B - production) %>%
+    group_by(date = date(datetime)) %>%
+    summarise(
+      gas_kWh = sum(H) / 4,
+      electricity_EUR = sum(pmax(net, 0) * price_imported - pmax(-net, 0) * price_exported) / 4,
+      gas_EUR = gas_kWh * gas_price,
+      total_EUR = electricity_EUR + gas_EUR
+    ) %>%
+    mutate(across(where(is.numeric), function(x) round(x, 2)))
+}
+
+bind_rows(
+  unpriced = daily_cost(tank_results(opt_data, P_unpriced)),
+  priced = daily_cost(results_hybrid),
+  .id = "gas"
+)
+```
+
+    ## # A tibble: 6 × 6
+    ##   gas      date       gas_kWh electricity_EUR gas_EUR total_EUR
+    ##   <chr>    <date>       <dbl>           <dbl>   <dbl>     <dbl>
+    ## 1 unpriced 2023-01-09    0              11.8     0        11.8 
+    ## 2 unpriced 2023-01-10    7.6            13.0     0.38     13.4 
+    ## 3 unpriced 2023-01-11    0.02            8.72    0         8.72
+    ## 4 priced   2023-01-09    9.81           11.2     0.49     11.7 
+    ## 5 priced   2023-01-10   53.4            10.2     2.67     12.9 
+    ## 6 priced   2023-01-11    0.01            8.72    0         8.72
+
+Without a price, the boiler is a last resort: it only runs on the cold
+morning, for the 7.6 kWh that the compressor and the tank cannot
+deliver, as the backup heater did. With the price, it burns gas for 53.4
+kWh of heat on the cold day and 9.8 kWh on the first, and the
+electricity bill of the site falls by more than the gas costs: 33.33 €
+instead of 33.83 € over the three days, the building’s consumption
+included. Above a gas price of 0.082 €/kWh, the highest import price
+over the lowest COP, the compressor’s heat is the cheaper in every slot,
+and the boiler runs for the same 7.6 kWh as without the price.

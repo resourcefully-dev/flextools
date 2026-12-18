@@ -17,28 +17,47 @@ get_setpoints_v2g(
   profiles_demand,
   opt_objective,
   lambda,
-  energy_min = 1,
-  energy_max = 1,
   soc_min = 0.2,
-  discharge_eff = 1
+  discharge_eff = 1,
+  soc_final_min = soc_max,
+  cycle_cost = 0,
+  soc_max = 1,
+  minimize_grid_congestion = "volume"
 )
 ```
 
 ## Arguments
 
-- energy_min, energy_max:
-
-  numeric, minimum and maximum share (between 0 and 1) of each profile's
-  energy the setpoint must carry, net of discharge. See
-  [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md).
-
 - soc_min:
 
-  numeric, SoC floor of the sessions. See
-  [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md).
+  numeric, SoC floor of the sessions, as a fraction (the `soc_min` of
+  [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md)
+  divided by 100).
 
 - discharge_eff:
 
   numeric, discharge efficiency of the vehicles, counted by the cost and
   combined objectives. See
+  [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md).
+  Ignored when the sessions carry an `Efficiency` column (see
+  [`v2g_fleet_discharge_eff()`](https://resourcefully-dev.github.io/flextools/reference/v2g_fleet_discharge_eff.md)).
+
+- soc_final_min, soc_max:
+
+  numeric, the departure level and the SoC ceiling, as fractions: the
+  headroom of each session (see
+  [`v2g_headroom()`](https://resourcefully-dev.github.io/flextools/reference/v2g_headroom.md)).
+  `soc_final_min = soc_max` (the default) gives none.
+
+- cycle_cost:
+
+  numeric, cost of one full battery cycle, counted by the cost and
+  combined objectives per kWh discharged as
+  `cycle_cost / BatteryCapacity`. See
+  [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md).
+
+- minimize_grid_congestion:
+
+  character, `"volume"` or `"peak"`, passed to the cost and combined
+  objectives. See
   [`smart_v2g()`](https://resourcefully-dev.github.io/flextools/reference/smart_v2g.md).

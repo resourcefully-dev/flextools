@@ -19,7 +19,7 @@ demand_cost_window())."><meta property="og:image" content="https://resourcefully
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -87,7 +87,11 @@ QP with the export price clipped to the import price, as in
 <span>  energy_ratio <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">)</span>,</span>
 <span>  cumsum_min <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  LFmin <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  discharge_eff <span class="op">=</span> <span class="fl">1</span></span>
+<span>  discharge_eff <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>  discharge_cost <span class="op">=</span> <span class="fl">0</span>,</span>
+<span>  cumsum_target <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  headroom <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="st">"volume"</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -169,10 +173,27 @@ optimized load. See <code><a href="demand_grid_v2g_window.html">demand_grid_v2g_
 
 
 <dt id="arg-discharge-eff">discharge_eff<a class="anchor" aria-label="anchor" href="#arg-discharge-eff"></a></dt>
-<dd><p>numeric, discharge efficiency (0, 1] of the vehicles.
+<dd><p>numeric, discharge efficiency (0, 1] of the vehicles,
+one value or one per slot (see <code><a href="v2g_fleet_discharge_eff.html">v2g_fleet_discharge_eff()</a></code>).
 Below 1, every kWh discharged must be charged back as <code>1 / discharge_eff</code>
 kWh, as the scheduler counts it, so a discharge pays only when the price
 spread covers the losses (see <code>solve_optimization_window_v2g()</code>).</p></dd>
+
+
+<dt id="arg-discharge-cost">discharge_cost<a class="anchor" aria-label="anchor" href="#arg-discharge-cost"></a></dt>
+<dd><p>numeric, cost per kWh discharged to the grid
+(default 0), on top of the tie-break price.</p></dd>
+
+
+<dt id="arg-cumsum-target-headroom">cumsum_target, headroom<a class="anchor" aria-label="anchor" href="#arg-cumsum-target-headroom"></a></dt>
+<dd><p>numeric vectors or <code>NULL</code> (default): the
+departure deadlines with every session's energy due, and the cumulative
+headroom of the sessions. See <code>solve_optimization_window_v2g()</code>.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, <code>"volume"</code> or <code>"peak"</code> (see
+<code><a href="smart_v2g.html">smart_v2g()</a></code>)</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -186,7 +207,9 @@ discharges into export when the export price pays for the energy charged
 back later, which is the economic case of V2G. A fourth block of variables,
 the fleet's net discharge <code>D &gt;= max(-O, 0)</code>, carries a tiny cost so that a
 discharge that earns nothing (a tie, e.g. discharging into a flat export
-price to charge in another exporting slot) is never chosen.</p>
+price to charge in another exporting slot) is never chosen. It also carries
+the <code>discharge_cost</code> of the batteries, so the fleet discharges only when
+the price spread pays for it.</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

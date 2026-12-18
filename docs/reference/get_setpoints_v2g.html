@@ -15,7 +15,7 @@ can still discharge down to soc_min."><meta property="og:image" content="https:/
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -70,10 +70,12 @@ can still discharge down to <code>soc_min</code>.</p>
 <span>  <span class="va">profiles_demand</span>,</span>
 <span>  <span class="va">opt_objective</span>,</span>
 <span>  <span class="va">lambda</span>,</span>
-<span>  energy_min <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>  energy_max <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  soc_min <span class="op">=</span> <span class="fl">0.2</span>,</span>
-<span>  discharge_eff <span class="op">=</span> <span class="fl">1</span></span>
+<span>  discharge_eff <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>  soc_final_min <span class="op">=</span> <span class="va">soc_max</span>,</span>
+<span>  cycle_cost <span class="op">=</span> <span class="fl">0</span>,</span>
+<span>  soc_max <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="st">"volume"</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -81,19 +83,31 @@ can still discharge down to <code>soc_min</code>.</p>
     <h2 id="arguments">Arguments<a class="anchor" aria-label="anchor" href="#arguments"></a></h2>
 
 
-<dl><dt id="arg-energy-min-energy-max">energy_min, energy_max<a class="anchor" aria-label="anchor" href="#arg-energy-min-energy-max"></a></dt>
-<dd><p>numeric, minimum and maximum share (between 0
-and 1) of each profile's energy the setpoint must carry, net of discharge.
-See <code><a href="smart_v2g.html">smart_v2g()</a></code>.</p></dd>
-
-
-<dt id="arg-soc-min">soc_min<a class="anchor" aria-label="anchor" href="#arg-soc-min"></a></dt>
-<dd><p>numeric, SoC floor of the sessions. See <code><a href="smart_v2g.html">smart_v2g()</a></code>.</p></dd>
+<dl><dt id="arg-soc-min">soc_min<a class="anchor" aria-label="anchor" href="#arg-soc-min"></a></dt>
+<dd><p>numeric, SoC floor of the sessions, as a fraction (the
+<code>soc_min</code> of <code><a href="smart_v2g.html">smart_v2g()</a></code> divided by 100).</p></dd>
 
 
 <dt id="arg-discharge-eff">discharge_eff<a class="anchor" aria-label="anchor" href="#arg-discharge-eff"></a></dt>
 <dd><p>numeric, discharge efficiency of the vehicles, counted
-by the cost and combined objectives. See <code><a href="smart_v2g.html">smart_v2g()</a></code>.</p></dd>
+by the cost and combined objectives. See <code><a href="smart_v2g.html">smart_v2g()</a></code>. Ignored when the
+sessions carry an <code>Efficiency</code> column (see <code><a href="v2g_fleet_discharge_eff.html">v2g_fleet_discharge_eff()</a></code>).</p></dd>
+
+
+<dt id="arg-soc-final-min-soc-max">soc_final_min, soc_max<a class="anchor" aria-label="anchor" href="#arg-soc-final-min-soc-max"></a></dt>
+<dd><p>numeric, the departure level and the SoC
+ceiling, as fractions: the headroom of each session (see
+<code><a href="v2g_headroom.html">v2g_headroom()</a></code>). <code>soc_final_min = soc_max</code> (the default) gives none.</p></dd>
+
+
+<dt id="arg-cycle-cost">cycle_cost<a class="anchor" aria-label="anchor" href="#arg-cycle-cost"></a></dt>
+<dd><p>numeric, cost of one full battery cycle, counted by the
+cost and combined objectives per kWh discharged as <code>cycle_cost / BatteryCapacity</code>. See <code><a href="smart_v2g.html">smart_v2g()</a></code>.</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, <code>"volume"</code> or <code>"peak"</code>, passed to
+the cost and combined objectives. See <code><a href="smart_v2g.html">smart_v2g()</a></code>.</p></dd>
 
 </dl></div>
 

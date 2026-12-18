@@ -317,6 +317,23 @@ special casing. Because the slack penalty dominates the objective, such
 an obligation outranks it: the battery meets the capacity first and
 flattens second.
 
+**Where the congestion ends up.** By default the congestion that is left
+is concentrated on as few slots as possible. With
+`minimize_grid_congestion = "peak"` the battery leaves the same kWh
+above the capacity, but takes them off the highest steps first. The
+volume and the highest step are decided before the objective, as
+described for the
+[demand](https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization),
+so there is no slack to price.
+
+With `"peak"` the window’s return to `SOCini`, the last constraint
+above, also gives way to the capacities. A window that cannot meet a
+capacity may end below `SOCini` (or above it, for an export), as close
+to it as the least congestion allows, and the next window starts from
+there and returns to `SOCini` as far as its own capacities allow. By
+default every window ends at `SOCini`, so in a window without room under
+the capacity to charge back the battery does not discharge.
+
 If OSQP does not converge, a greedy forward-pass heuristic clipped to
 the feasible box is used, and as a last resort the battery is disabled
 for that window.

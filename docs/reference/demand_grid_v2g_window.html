@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -64,7 +64,9 @@
 <span>  lambda <span class="op">=</span> <span class="fl">0</span>,</span>
 <span>  energy_ratio <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">)</span>,</span>
 <span>  cumsum_min <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  LFmin <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  LFmin <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  cumsum_target <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  headroom <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -85,6 +87,12 @@ optimized load on top of <code>-LFmax</code>. <code><a href="get_setpoints_v2g.h
 and combined objectives) and <code><a href="capacity_v2g_window.html">capacity_v2g_window()</a></code> pass
 <code><a href="v2g_discharge_floor.html">v2g_discharge_floor()</a></code>, so the fleet never discharges where that only
 adds export.</p></dd>
+
+
+<dt id="arg-cumsum-target-headroom">cumsum_target, headroom<a class="anchor" aria-label="anchor" href="#arg-cumsum-target-headroom"></a></dt>
+<dd><p>numeric vectors or <code>NULL</code> (default): the
+departure deadlines with every session's energy due, and the cumulative
+headroom of the sessions. See <code>solve_optimization_window_v2g()</code>.</p></dd>
 
 </dl></div>
 

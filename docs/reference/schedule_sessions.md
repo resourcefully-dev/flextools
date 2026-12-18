@@ -14,7 +14,8 @@ schedule_sessions(
   energy_min = 1,
   energy_max = 1,
   include_log = FALSE,
-  show_progress = TRUE
+  show_progress = TRUE,
+  allow_interruptions = FALSE
 )
 ```
 
@@ -76,9 +77,26 @@ schedule_sessions(
 
   logical, whether to output the progress bar in the console
 
+- allow_interruptions:
+
+  logical, whether `method = "curtail"` may stop sessions (default
+  `FALSE`). See
+  [`smart_charging()`](https://resourcefully-dev.github.io/flextools/reference/smart_charging.md).
+  Ignored by the other methods. Sessions stop down to the setpoint, or
+  down to its `power_cap` column (the import capacity left for these
+  sessions) where it has one and that is higher.
+
 ## Value
 
 list of three elements: `sessions` (the schedule, one row per
 constant-power segment), `demand` (the scheduled power per time slot,
 one column per `Profile` when the sessions carry one, else `Demand`,
 summed from the exact per-slot powers) and `log`
+
+## Details
+
+The `sessions` can carry an `Efficiency` column, as in
+[`smart_charging()`](https://resourcefully-dev.github.io/flextools/reference/smart_charging.md):
+the setpoint is grid-side power, each session needs
+`Energy / Efficiency` from the grid, and the returned sessions are
+battery-side, with their `ChargingLosses` and `DischargeLosses` in kWh.

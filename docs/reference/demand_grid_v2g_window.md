@@ -17,7 +17,9 @@ demand_grid_v2g_window(
   lambda = 0,
   energy_ratio = c(1, 1),
   cumsum_min = NULL,
-  LFmin = NULL
+  LFmin = NULL,
+  cumsum_target = NULL,
+  headroom = NULL
 )
 ```
 
@@ -40,3 +42,9 @@ demand_grid_v2g_window(
   pass
   [`v2g_discharge_floor()`](https://resourcefully-dev.github.io/flextools/reference/v2g_discharge_floor.md),
   so the fleet never discharges where that only adds export.
+
+- cumsum_target, headroom:
+
+  numeric vectors or `NULL` (default): the departure deadlines with
+  every session's energy due, and the cumulative headroom of the
+  sessions. See `solve_optimization_window_v2g()`.

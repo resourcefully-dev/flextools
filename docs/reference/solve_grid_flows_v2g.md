@@ -20,7 +20,16 @@ clipped to the import price.
 ## Usage
 
 ``` r
-solve_grid_flows_v2g(bounds, G, LS, P, q, energy_floor, energy_ceiling)
+solve_grid_flows_v2g(
+  bounds,
+  G,
+  LS,
+  P,
+  q,
+  energy_floor,
+  energy_ceiling,
+  rho = NULL
+)
 ```
 
 ## Arguments
@@ -44,6 +53,10 @@ solve_grid_flows_v2g(bounds, G, LS, P, q, energy_floor, energy_ceiling)
 - energy_floor, energy_ceiling:
 
   numeric, energy range of the window.
+
+- rho:
+
+  numeric or `NULL`, initial OSQP step (see `solve_osqp()`).
 
 ## Value
 

@@ -52,10 +52,11 @@ get_tank_level(
 
 - backup:
 
-  numeric, backup heater power (kW electric = kW thermal):
-  `attr(result, "backup_kw")` of
-  [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md),
-  or 0 without a backup heater
+  numeric, backup heat (kW thermal): `attr(result, "backup_kw")` of
+  [`add_tank_optimization()`](https://resourcefully-dev.github.io/flextools/reference/add_tank_optimization.md)
+  (a resistive heater, kW electric = kW thermal), or its
+  `attr(result, "gas_backup_kw")` with a gas backup, or 0 without a
+  backup
 
 ## Value
 

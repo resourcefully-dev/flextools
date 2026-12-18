@@ -14,7 +14,8 @@ optimize_demand(
   window_days = 1,
   window_start_hour = 0,
   flex_window_hours = NULL,
-  lambda = 0
+  lambda = 0,
+  minimize_grid_congestion = c("volume", "peak")
 )
 ```
 
@@ -66,8 +67,10 @@ optimize_demand(
   `1 == "grid"`. The `"capacity"` objective minimizes the amount of
   flexible demand that needs to be moved to respect `import_capacity`
   and `export_capacity`, then applies the grid-minimizing formulation
-  only to that moved slice. If that constrained problem is infeasible,
-  grid limits are removed for the affected optimization window.
+  only to that moved slice. A window within its capacities is left
+  unchanged. When a breach cannot be removed, the slice brings the
+  excess down as far as the flexibility allows, never beyond the
+  original profile's.
 
 - direction:
 
@@ -96,6 +99,29 @@ optimize_demand(
 - lambda:
 
   numeric, penalty on change for the flexible load.
+
+- minimize_grid_congestion:
+
+  character, what `"cost"` and numeric weights do in a window that
+  cannot keep the net flow within `import_capacity` or
+  `export_capacity`:
+
+  - `"volume"` (default): each capacity is raised to what the original
+    profile needs and the same objective is solved again, so the price
+    decides alone up to there. Load may stay above a capacity where it
+    could have come down. The results of flextools 1.28.1.
+
+  - `"peak"`: the capacities stay in the problem. The window is left
+    with the fewest kWh above them the flexibility allows, then with the
+    lowest highest step, and the objective decides only among the
+    schedules that do both. Only the highest step of each window counts,
+    not a second, lower one.
+
+  With both values no slot ends further above a capacity than the
+  original profile, the slots within their capacity stay within it, and
+  a window that can meet its capacities is solved the same. `"grid"` and
+  `"capacity"` take the load off the highest steps already and give the
+  same result with either.
 
 ## Value
 

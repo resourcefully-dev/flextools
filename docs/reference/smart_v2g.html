@@ -15,7 +15,7 @@ untouched."><meta property="og:image" content="https://resourcefully-dev.github.
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -73,13 +73,15 @@ untouched.</p>
 <span>  responsive <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  power_th <span class="op">=</span> <span class="fl">0</span>,</span>
 <span>  charging_power_min <span class="op">=</span> <span class="fl">0</span>,</span>
-<span>  energy_min <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>  energy_max <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  discharge_eff <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>  include_log <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  show_progress <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  lambda <span class="op">=</span> <span class="fl">0</span>,</span>
-<span>  soc_min <span class="op">=</span> <span class="fl">0.2</span></span>
+<span>  soc_min <span class="op">=</span> <span class="fl">20</span>,</span>
+<span>  soc_max <span class="op">=</span> <span class="fl">100</span>,</span>
+<span>  soc_final_min <span class="op">=</span> <span class="va">soc_max</span>,</span>
+<span>  cycle_cost <span class="op">=</span> <span class="fl">0</span>,</span>
+<span>  minimize_grid_congestion <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"volume"</span>, <span class="st">"peak"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -89,7 +91,9 @@ untouched.</p>
 
 <dl><dt id="arg-sessions">sessions<a class="anchor" aria-label="anchor" href="#arg-sessions"></a></dt>
 <dd><p>tibble, sessions data set containig the following variables:
-<code>"Session"</code>, <code>"Timecycle"</code>, <code>"Profile"</code>, <code>"ConnectionStartDateTime"</code>, <code>"ConnectionHours"</code>, <code>"Power"</code> and <code>"Energy"</code>.</p></dd>
+<code>"Session"</code>, <code>"Timecycle"</code>, <code>"Profile"</code>, <code>"ConnectionStartDateTime"</code>, <code>"ConnectionHours"</code>, <code>"Power"</code> and <code>"Energy"</code>.
+It can also carry an <code>"Efficiency"</code> column, the charging efficiency of each
+session (see Details).</p></dd>
 
 
 <dt id="arg-opt-data">opt_data<a class="anchor" aria-label="anchor" href="#arg-opt-data"></a></dt>
@@ -157,6 +161,25 @@ charging and for discharging alike: a responsive session charges at
 (e.g. "discharge only from 4 kW upwards"), or does nothing. When the SoC
 floor or the energy deadline would only allow a smaller discharge (say
 -2 kW against a 4 kW minimum), the session does not discharge in that slot.
+When the setpoint leaves sessions a discharge below the minimum, the slot
+is decided for the fleet too: those sessions discharge at the minimum one
+at a time, most flexibility left first, only while the slot is above the
+<code>import_capacity</code> (or the setpoint given directly), or while the setpoint
+still asks for a whole minimum of discharge that the session can charge
+back to its full target. Otherwise they wait (0 kW). Up to 1.19.2 a
+-0.1 kW "grid" setpoint discharged at the minimum whenever the session's
+<code>soc_final_min</code> deadline allowed it.
+When the setpoint leaves sessions a charge below the minimum, the slot is
+decided for the fleet: those sessions stop (0 kW) one at a time, most
+flexibility left first, and the rest charge at the minimum. They stop
+until the slot is within the <code>import_capacity</code> of <code>opt_data</code>, or at or
+below the setpoint where that is higher, so a session gives up a slot
+only where the capacity needs it. Under a 4 kW minimum, two sessions
+that a "grid" setpoint spreads at 2.4 kW over the night, with 4 kW of
+room, charge one at a time at 4 kW. With a setpoint given directly to
+the scheduler (no capacity) they stop down to the setpoint, so an 11 kW
+session under a 2 kW setpoint charges 0 kW (up to 1.18.x it charged
+4 kW, and reached 0 only where the setpoint was 0 kW or less).
 The one exception is a session's last charging slot, where it may charge
 less than the minimum because it only needs that much to finish (the tail
 of its charge). A session whose nominal <code>Power</code> is below
@@ -166,26 +189,12 @@ fixed. Up to version 1.12.0 a value below 1 was a share of the nominal
 power; it is now always kW.</p></dd>
 
 
-<dt id="arg-energy-min">energy_min<a class="anchor" aria-label="anchor" href="#arg-energy-min"></a></dt>
-<dd><p>numeric, minimum allowed ratio (between 0 and 1) of required energy.
-Every session charges at least this share of the energy it requires, net of
-discharge. The scheduler never discharges or curtails a session below it,
-and the setpoint optimization may drop energy down to it - and no further -
-when the grid capacity cannot fit <code>energy_max</code>. When even this minimum does
-not fit, the grid capacity is relaxed only as far as the minimum-energy
-profile needs.</p></dd>
-
-
-<dt id="arg-energy-max">energy_max<a class="anchor" aria-label="anchor" href="#arg-energy-max"></a></dt>
-<dd><p>numeric, maximum allowed ratio (between 0 and 1) of required energy.
-Every session charges at most this share of the energy it requires, net of
-discharge (energy discharged, grossed up by <code>discharge_eff</code>, has to be
-charged back on top), and the setpoint optimization targets this share for
-the responsive sessions. Must be higher than 0 and at least <code>energy_min</code>.</p></dd>
-
-
 <dt id="arg-discharge-eff">discharge_eff<a class="anchor" aria-label="anchor" href="#arg-discharge-eff"></a></dt>
-<dd><p>numeric, efficiency (0, 1] of a discharge, counted as
+<dd><p>numeric, deprecated since version 1.24.0: superseded
+by the <code>Efficiency</code> column of <code>sessions</code> (see Details), which counts the losses
+of every charge and discharge per session. It still works for sessions
+without that column; with the column it must stay 1, and anything else
+is an error. Efficiency (0, 1] of a discharge, counted as
 the round trip grid -&gt; battery -&gt; grid. For every kWh a session discharges
 to the grid, its battery loses <code>1 / discharge_eff</code> kWh, which it charges
 back from the grid before it leaves (0.9: 1.11 kWh). The sessions'
@@ -213,35 +222,157 @@ discharge only when the price spread covers them.</p></dd>
 
 
 <dt id="arg-soc-min">soc_min<a class="anchor" aria-label="anchor" href="#arg-soc-min"></a></dt>
-<dd><p>numeric, State-of-Charge floor of every V2G session, as a
-fraction of its battery capacity (default 0.2, <code>0 &lt;= soc_min &lt; 1</code>). A
-session never discharges below it. A session that arrives below it
-(<code>StateOfCharge &lt; soc_min</code>) charges up to the floor first, as fast as it
-needs to (at nominal power when necessary), and can neither be curtailed
-nor discharge before it reaches the floor.</p></dd>
+<dd><p>numeric, State-of-Charge floor of every V2G session, in % of
+its battery capacity (default 20, <code>0 &lt;= soc_min &lt; 100</code>). A session never
+discharges below it. A session that arrives below it (<code>StateOfCharge &lt; soc_min</code>) charges up to the floor first, as fast as it needs to (at
+nominal power when necessary), and can neither be curtailed nor discharge
+before it reaches the floor. Up to version 1.16.0 it was a fraction
+(default 0.2).</p></dd>
+
+
+<dt id="arg-soc-max">soc_max<a class="anchor" aria-label="anchor" href="#arg-soc-max"></a></dt>
+<dd><p>numeric, State-of-Charge ceiling of every V2G session, in % of
+its battery capacity (default 100, <code>soc_min &lt; soc_max &lt;= 100</code>). No session
+holds more while connected. What lies between <code>soc_final_min</code> and it is
+headroom (see Details). A session whose departure level would be above
+<code>soc_max</code> (given its <code>StateOfCharge</code>) charges only up to it (<code>Energy</code>
+capped at <code>(soc_max - StateOfCharge) / 100 * BatteryCapacity</code>, with a
+message), and a session arriving at or above <code>soc_max</code> is an error.</p></dd>
+
+
+<dt id="arg-soc-final-min">soc_final_min<a class="anchor" aria-label="anchor" href="#arg-soc-final-min"></a></dt>
+<dd><p>numeric, State-of-Charge every V2G session plans to
+leave with, in % of its battery capacity (default <code>soc_max</code>, <code>soc_min &lt;= soc_final_min &lt;= soc_max</code>). With a <code>BatteryCapacity</code> column (and no
+<code>StateOfCharge</code> column) a session's <code>Energy</code> is what it charges to reach
+it: it arrives at <code>soc_final_min - 100 * Energy / BatteryCapacity</code>, and a
+session whose energy does not fit below <code>soc_final_min</code> (arriving below
+0 %) is an error. A session leaves at or above it, and lower only where
+the grid capacities cannot fit its energy (see Details). Up to version
+1.21.0 every session arrived at <code>soc_max</code> less its energy and aimed for
+<code>soc_max</code>, and <code>soc_final_min</code> was only how far the capacities could
+lower it. Up to version 1.17.1 <code>smart_v2g()</code> also took <code>energy_min</code> and
+<code>energy_max</code>.</p></dd>
+
+
+<dt id="arg-cycle-cost">cycle_cost<a class="anchor" aria-label="anchor" href="#arg-cycle-cost"></a></dt>
+<dd><p>numeric, degradation cost of one full cycle of a V2G
+battery, in Euro per <code>BatteryCapacity</code> kWh discharged (NOT Euro/kWh), as
+in <code><a href="add_battery_optimization.html">add_battery_optimization()</a></code>. Default 0. Divided by the battery
+capacity to obtain the per-kWh penalty, so a battery costing <code>p</code> Euro/kWh
+and rated for <code>n</code> cycles has <code>cycle_cost = p * BatteryCapacity / n</code>. The
+setpoint plans each profile's fleet as a whole, so it divides by the mean
+battery capacity of the profile's responsive sessions (exact for a fleet
+of one battery size). The <code>"cost"</code> objective adds the per-kWh penalty to
+every kWh discharged to the grid, so the fleet discharges only when the
+price spread, net of the <code>discharge_eff</code> losses, pays more than it. A
+combined objective <code>w</code> counts <code>(1 - w)</code> of it, the cost side's share. The
+<code>"grid"</code> and <code>"capacity"</code> objectives, which carry no prices and discharge
+only to cut import, do not count it. With an <code>Efficiency</code> column, a kWh
+discharged to the grid drains <code>1 / Efficiency</code> kWh of battery, so the
+penalty per kWh to the grid is <code>cycle_cost / (BatteryCapacity * Efficiency)</code> (the mean of <code>BatteryCapacity * Efficiency</code> over the fleet).</p></dd>
+
+
+<dt id="arg-minimize-grid-congestion">minimize_grid_congestion<a class="anchor" aria-label="anchor" href="#arg-minimize-grid-congestion"></a></dt>
+<dd><p>character, how <code>"cost"</code> and the combined
+objectives treat a grid capacity the vehicles cannot meet:</p><ul><li><p><code>"volume"</code> (default): the import is held at the lowest level above the
+capacity the vehicles can sustain, and the objective decides alone below
+it. The results of flextools 1.28.1.</p></li>
+<li><p><code>"peak"</code>: the fewest kWh above <code>import_capacity</code> and <code>export_capacity</code>
+first, then the lowest highest step, then the objective. The departure
+levels stay ahead of the three: a session leaves below its energy only
+where <code>"volume"</code> would let it, when its charge does not fit beside what
+the rest of the site imports.</p></li>
+</ul><p>A window that can meet its capacities gives the same setpoint with either,
+as do <code>"grid"</code>, <code>"capacity"</code> and <code>"none"</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>list with setpoints, sessions and demand similar to
-<code><a href="smart_charging.html">smart_charging()</a></code>. Scheduling is still charging-only while
-the V2G-specific session logic is under development.</p>
+<code><a href="smart_charging.html">smart_charging()</a></code>. With an <code>Efficiency</code> column in <code>sessions</code>, the
+<code>Energy</code> of every returned row is what the battery gained (negative
+where it discharged), its <code>EnergyToCharge</code> and <code>BatteryCapacity</code> are
+battery-side, and two more columns carry the row's losses in kWh, both at
+or above 0: <code>ChargingLosses</code>, the grid-side energy charged minus what
+reached the battery (<code>Power * ChargingHours * (1 - Efficiency)</code> on a
+charging row), and <code>DischargeLosses</code>, what left the battery minus the
+grid-side energy discharged (<code>|Power| * ChargingHours * (1 / Efficiency - 1)</code> on a discharging row). A row's grid-side energy is <code>Energy + ChargingLosses + DischargeLosses</code>. The <code>setpoints</code> and <code>demand</code> are
+grid-side power. Without the column (also with <code>discharge_eff</code>) the rows
+are grid-side and carry neither loss column, as up to version 1.23.0.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
     <p>The <code>sessions</code> tibble can carry a <code>StateOfCharge</code> column, the State-of-Charge
-of each vehicle at arrival as a fraction (<code>0 &lt;= StateOfCharge &lt; 1</code>); when it
-is absent every session arrives at 0.5. Each session's <code>Energy</code> takes its
-battery from <code>StateOfCharge</code> to full, so its battery capacity is
-<code>Energy / (1 - StateOfCharge)</code> (twice the energy at 0.5). With <code>energy_max</code>
-below 1 the session charges only that share of its energy and leaves below
-full, at <code>StateOfCharge + energy_max * (1 - StateOfCharge)</code>.</p>
+of each vehicle at arrival in % (<code>0 &lt;= StateOfCharge &lt; 100</code>); when it is
+absent every session arrives at 50. Up to version 1.16.0 it was a fraction.
+The returned <code>sessions</code> carry it in % too.</p>
+<p>It can also carry a <code>BatteryCapacity</code> column, the battery size of each
+vehicle in kWh (a positive finite number). Without a <code>StateOfCharge</code>
+column, each session's <code>Energy</code> then takes it to <code>soc_final_min</code>: it
+arrives at <code>soc_final_min - 100 * Energy / BatteryCapacity</code> (21 kWh on a
+70 kWh battery arrives at 50 % with <code>soc_final_min = 80</code>), and can
+discharge <code>(50 - soc_min) / 100 * 70</code> kWh while it still has the time to
+charge it back. With a <code>StateOfCharge</code> column too, the session arrives at
+it and plans to leave at <code>StateOfCharge + 100 * Energy / BatteryCapacity</code>;
+it must fit in its battery, <code>Energy &lt;= BatteryCapacity * (100 - StateOfCharge) / 100</code>, or <code>smart_v2g()</code> stops and names it. When
+<code>BatteryCapacity</code> is absent, each session's <code>Energy</code> takes its battery from
+<code>StateOfCharge</code> to full, so its battery capacity is <code>Energy / (1 - StateOfCharge / 100)</code> (twice the energy at 50 %).</p>
+<p>It can also carry an <code>Efficiency</code> column, the charging efficiency of each
+session as a fraction in (0, 1], as in <code><a href="smart_charging.html">smart_charging()</a></code>, applied to every
+charge and every discharge. A session's <code>Energy</code>, <code>BatteryCapacity</code> and
+<code>StateOfCharge</code> are battery-side and its <code>Power</code> is grid-side: charging at
+<code>P</code> its battery gains <code>P * Efficiency</code>, and discharging <code>P</code> to the grid it
+loses <code>P / Efficiency</code>, so the round trip is <code>Efficiency^2</code> (0.81 at 0.9).
+The SoC tracking, the <code>soc_min</code> floor, the departure at <code>soc_final_min</code>, the
+headroom and the cost and combined setpoints all count it: a session at 0.9
+that discharges 1 kWh to the grid loses 1.11 kWh of battery and charges it
+back with 1.23 kWh from the grid. Without the column every session is
+lossless, unless the deprecated <code>discharge_eff</code> is given; giving both is an
+error. An <code>Efficiency</code> that is NA, at or below 0 or above 1 is an error
+naming the sessions.</p>
+<p>The setpoint plans each profile's sessions as one fleet, so it counts the
+discharge losses with one efficiency per time slot: the round trip
+<code>Efficiency^2</code> of the sessions connected in it, weighted by their <code>Energy</code>.
+That is exact for a fleet of one efficiency. With mixed efficiencies the
+setpoint's estimate of what a discharge costs to charge back is off by the
+spread between them, while the scheduler always counts each session's own
+losses, so every session still meets its departure level and SoC floor.</p>
+<p>Like <code>SOCmin</code> and <code>SOCmax</code> of <code><a href="add_battery_optimization.html">add_battery_optimization()</a></code>, <code>soc_min</code> and
+<code>soc_max</code> are the floor and the ceiling of the batteries (in %).</p>
+<p>Every objective plans each session's departure at its <code>Energy</code>
+(<code>soc_final_min</code> without a <code>StateOfCharge</code> column), a lower bound: the
+setpoint first plans the window with every session's energy due at its
+departure. Only where the grid capacities cannot fit that, it drops energy
+as far as they force, never below what a session arrived with (it never
+leaves with less than it arrived with). The scheduler charges every session
+towards its energy: it postpones charge and discharges what the session can
+charge back first, and curtails or discharges it below its energy only as
+far as the import capacity needs.</p>
+<p>Above its departure level each session has headroom: <code>soc_max - soc_final_min</code> of its battery, never above <code>soc_max</code>. The setpoint charges
+into it only where its objective gains: to absorb what the site would
+export, or push over the export capacity, to discharge it later to lower a
+peak or meet the import capacity, or, under <code>"cost"</code> and combined
+objectives, to discharge it later at a price that pays for <code>discharge_eff</code>
+and <code>cycle_cost</code>. What a session holds above its departure level when it
+leaves is never owed back: no objective discharges a session to bring it
+down to its departure level, and none rewards leaving above it. A window
+whose capacities cannot fit every session's energy is planned without
+headroom (under <code>"capacity"</code>, unless the headroom leaves less of the
+breach). The scheduler charges a session into its headroom only where the
+setpoint asks for more than the sessions charge towards their energy, and
+never with <code>opt_objective = "none"</code>, whose setpoint is a limit. With the
+default <code>soc_final_min = soc_max</code> there is no headroom. Up to version
+1.21.0 there was none at all, and every session aimed for <code>soc_max</code>; up to
+1.17.1 a session charged ahead to an exact final level and had to give it
+back, discharging while the site exported.</p>
 <p>The setpoint plans charge and discharge only while the responsive sessions
 are connected, within their nominal power in both directions (and
 <code>load_capacity</code>), and keeps the energy owed to every session by its
-departure: the cumulative flexible load never drops below the <code>energy_min</code>
-share of the energy of the sessions that have left, minus what the connected
-sessions can still discharge down to <code>soc_min</code>.</p>
+departure: the cumulative flexible load never drops below the energy of the
+sessions that have left (nothing, where the capacities cannot fit it),
+minus what the connected sessions can still discharge down to <code>soc_min</code>,
+and never rises above the uncontrolled one plus the headroom of the
+sessions that have arrived.</p>
 <p>The <code>opt_objective</code> shapes that plan as in <code><a href="smart_charging.html">smart_charging()</a></code>:</p><ul><li><p><code>"grid"</code> minimises the squared net power of the site. The fleet
 discharges only to cut import (or to meet a negative <code>import_capacity</code>),
 never into a slot where the site already exports.</p></li>
@@ -255,9 +386,20 @@ that earns nothing. The import and export capacities still bind.</p></li>
 power and <code>1 - w</code> the cost, as in <code><a href="smart_charging.html">smart_charging()</a></code>. <code>w = 1</code> is <code>"grid"</code>
 and <code>w = 0</code> is <code>"cost"</code>; in between the fleet discharges only to cut
 import, as under <code>"grid"</code>.</p></li>
-<li><p><code>"capacity"</code> keeps the site within its grid capacities, discharging only
-to cut import.</p></li>
-</ul><p>Under <code>"cost"</code> and combined objectives the setpoint counts the discharge
+<li><p><code>"capacity"</code> moves only the slice of the plan that a breach of the grid
+capacities needs (see <code><a href="smart_charging.html">smart_charging()</a></code>), and leaves windows within them
+unchanged. The slice may discharge, only to cut import: to cut an import
+breach, or to make room, while the site imports, for the energy it then
+charges back in an export breach. The rest of the fleet is not
+discharged to flatten slots within the caps.</p></li>
+</ul><p>With several user profiles, the setpoint plans them one after the other,
+each with the others as fixed load. "Only to cut import" counts the load
+that is decided: the rest of the site, the profiles already planned and the
+non-responsive sessions of the others, never the uncontrolled charge of a
+profile not planned yet, which its own plan may move. Up to 1.19.2 a
+profile discharged to cut the import of another one's uncontrolled charge,
+and when that one moved its charge the fleet discharged into export.</p>
+<p>Under <code>"cost"</code> and combined objectives the setpoint counts the discharge
 losses (<code>discharge_eff</code>): every discharged kWh is charged back as
 <code>1 / discharge_eff</code> kWh, so a discharge is planned only when the price
 spread covers the losses. The <code>"grid"</code> and <code>"capacity"</code> setpoints, which

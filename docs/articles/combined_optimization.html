@@ -25,7 +25,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">flextools</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.14.1</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.31.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -226,7 +226,10 @@ achievable per-slot values, which keeps the QP bounded below. A warning
 is emitted once when clipping occurs.</li>
 </ul>
 <p>The same minimal grid capacity relaxation described in the <a href="https://resourcefully-dev.github.io/flextools/articles/minimize_net_power.html#demand-optimization">net
-power article</a> applies to infeasible windows.</p>
+power article</a> applies to infeasible windows, and
+<code>minimize_grid_congestion = "peak"</code> keeps the capacities in
+them as described for the <a href="https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization">cost
+objective</a>.</p>
 </div>
 <div class="section level2">
 <h2 id="battery-optimization">Battery optimization<a class="anchor" aria-label="anchor" href="#battery-optimization"></a>
@@ -373,6 +376,17 @@ I_t - E_t - s^I_t \;\le\; IC_t, \qquad E_t - I_t - s^E_t \;\le\; EC_t \quad t \i
 </annotation></semantics></math></p>
 <p>These rows and variables are added only when a capacity can be missed
 or is negative; with no capacity limits the problem is unchanged.</p>
+<ul>
+<li>The bounds on
+<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>I</mi><mi>t</mi></msub><annotation encoding="application/x-tex">I_t</annotation></semantics></math>
+and
+<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi>E</mi><mi>t</mi></msub><annotation encoding="application/x-tex">E_t</annotation></semantics></math>
+above do not include the slack, so a window whose static net flow is
+above a capacity in some slot has no solution and leaves the battery
+idle. <code>minimize_grid_congestion = "peak"</code> solves it: the
+least volume above the capacities first, then the lowest highest step,
+both before the weighted objective, as described for the <a href="https://resourcefully-dev.github.io/flextools/articles/minimize_cost.html#demand-optimization">demand</a>.</li>
+</ul>
 <p><strong>Unsupported parameters.</strong> For
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>0</mn><mo>&lt;</mo><mi>w</mi><mo>&lt;</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">0 \lt w \lt 1</annotation></semantics></math>
 the battery is modelled as <strong>lossless and without degradation

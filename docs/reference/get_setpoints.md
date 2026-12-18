@@ -12,7 +12,8 @@ get_setpoints(
   opt_objective,
   lambda,
   energy_min = 1,
-  energy_max = 1
+  energy_max = 1,
+  minimize_grid_congestion = "volume"
 )
 ```
 
@@ -42,4 +43,9 @@ get_setpoints(
 
   numeric, minimum and maximum share (between 0 and 1) of each profile's
   energy the setpoint must carry. See
+  [`smart_charging()`](https://resourcefully-dev.github.io/flextools/reference/smart_charging.md).
+
+- minimize_grid_congestion:
+
+  character, `"volume"` or `"peak"`. See
   [`smart_charging()`](https://resourcefully-dev.github.io/flextools/reference/smart_charging.md).
